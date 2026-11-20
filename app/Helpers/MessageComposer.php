@@ -464,4 +464,28 @@ class MessageComposer
             'reply_markup' => json_encode(self::persistentKeyboard()),
         ];
     }
+
+    /**
+     * Compose an announcement message about new features (sent on 20.11.2026).
+     *
+     * @param Chat $chat
+     *
+     * @return array{chat_id: int, text: string, parse_mode: string, reply_markup?: string}
+     */
+    public static function announcement20112026(Chat $chat): array
+    {
+        $message = "\n*Оновлення бота*\n\n" .
+            "*" . self::escape(self::BUTTON_STATUS) . "* \- нова кнопка, яка показує стан усіх черг просто зараз\.\n\n" .
+            self::EMOJI_SELECTED . " позначає ваші черги, а " . self::EMOJI_OFF . " \- черги, які зараз без світла\.\n\n" .
+            "Натиснувши на чергу, ви можете переглянути *історію її увімкнень і вимкнень*\.\n\n" .
+            "Також там є *швидкий перегляд ваших обраних черг* \- щоб бачити одразу з котрої години в них є або немає світла\.\n\n" .
+            "Щоб обрати черги, натисніть на кнопку *\"" . self::BUTTON_GROUPS . "\"*\.";
+
+        return [
+            'chat_id' => $chat->unique_id,
+            'text' => $message,
+            'parse_mode' => 'MarkdownV2',
+            'reply_markup' => json_encode(self::persistentKeyboard()),
+        ];
+    }
 }
