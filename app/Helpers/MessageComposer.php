@@ -248,4 +248,28 @@ class MessageComposer
             'reply_markup' => json_encode($keyboard),
         ];
     }
+
+    /**
+     * Compose an announcement message about new features (sent on 08.02.2026).
+     *
+     * @param Chat $chat
+     *
+     * @return array{chat_id: int, text: string, parse_mode: string, reply_markup?: string}
+     */
+    public static function announcement08022026(Chat $chat): array
+    {
+        $message = "\n*Оновлення бота*\n\n" .
+            "Тепер вам доступні нові можливості:\n\n" .
+            "*⚙️ Обрати чергу* \- оберіть черги, для яких ви хочете отримувати сповіщення зі звуком\. " .
+            "Для інших черг сповіщення будуть приходити без звуку\.\n\n" .
+            "*📋 Актуальна інформація* \- переглядайте актуальну інформацію про графіки відключень у будь\\-який момент\.\n\n" .
+            "Скористайтеся кнопками нижче для швидкого доступу до цих функцій\!";
+
+        return [
+            'chat_id' => $chat->unique_id,
+            'text' => $message,
+            'parse_mode' => 'MarkdownV2',
+            'reply_markup' => json_encode(self::persistentKeyboard()),
+        ];
+    }
 }
