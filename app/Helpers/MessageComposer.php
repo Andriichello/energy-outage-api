@@ -5,6 +5,7 @@ namespace App\Helpers;
 use App\Models\Chat;
 use App\Models\UpdatedInformation;
 use App\Models\User;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -12,6 +13,31 @@ use Illuminate\Support\Facades\Log;
  */
 class MessageComposer
 {
+    /**
+     * Reply keyboard button labels.
+     */
+    public const BUTTON_GROUPS = '⚙️ Обрати чергу';
+    public const BUTTON_BOARD = '📋 Актуальна інформація';
+    public const BUTTON_STATUS = '🪫 Подивитися увімк/вимк черги';
+
+    /**
+     * Emojis shown around group names in inline keyboards.
+     */
+    public const EMOJI_SELECTED = '✅';
+    public const EMOJI_OFF = '🪫';
+    public const EMOJI_ON = '💡';
+
+    /**
+     * Invisible filler (two Braille blanks) that takes roughly the width of an
+     * emoji. Telegram trims regular spaces, but not this character.
+     */
+    public const EMOJI_SPACER = "\u{2800}\u{2800}";
+
+    /**
+     * Divider line between blocks of text (no MarkdownV2 special characters).
+     */
+    public const DIVIDER = '——————————';
+
     /**
      * Get the persistent reply keyboard markup.
      *
@@ -22,13 +48,36 @@ class MessageComposer
         return [
             'keyboard' => [
                 [
-                    ['text' => '⚙️ Обрати чергу'],
-                    ['text' => '📋 Актуальна інформація']
-                ]
+                    ['text' => self::BUTTON_GROUPS],
+                    ['text' => self::BUTTON_BOARD],
+                ],
+                [
+                    ['text' => self::BUTTON_STATUS],
+                ],
             ],
             'resize_keyboard' => true,
             'persistent' => true,
         ];
+    }
+
+    /**
+     * Compose an inline button label with optional emojis on both sides of the
+     * group name. If only one side has an emoji, the other one gets a spacer of
+     * similar width, so the group name stays centered.
+     *
+     * @param string $group
+     * @param string|null $left
+     * @param string|null $right
+     *
+     * @return string
+     */
+    public static function groupButtonText(string $group, ?string $left = null, ?string $right = null): string
+    {
+        if ($left === null && $right === null) {
+            return $group;
+        }
+
+        return ($left ?? self::EMOJI_SPACER) . ' ' . $group . ' ' . ($right ?? self::EMOJI_SPACER);
     }
     /**
      * Escape special characters with a backslash.
@@ -85,9 +134,11 @@ class MessageComposer
             "Цей бот надсилатиме повідомлення про *оновлення графіку відключень* " .
             "на сайті *Закарпаттяобленерго*\.\n\n" .
             "Щоб отримувати *гучні сповіщення* тільки для вашої черги, " .
-            "використовуйте кнопку \n*\"⚙️ Обрати чергу\"*\.\n\n" .
+            "використовуйте кнопку \n*\"" . self::BUTTON_GROUPS . "\"*\.\n\n" .
             "Щоб переглянути актуальну інформацію, " .
-            "використовуйте кнопку \n*\"📋 Актуальна інформація\"*";
+            "використовуйте кнопку \n*\"" . self::BUTTON_BOARD . "\"*\.\n\n" .
+            "Щоб побачити, які черги зараз без світла, " .
+            "використовуйте кнопку \n*\"" . self::escape(self::BUTTON_STATUS) . "\"*";
 
         return [
             'chat_id' => $chat->unique_id,
@@ -185,31 +236,9 @@ class MessageComposer
      */
     public static function groupsMenu(Chat $chat, User $user): array
     {
-        $userGroups = $user->interested_groups ?? [];
-        $buttons = [];
-
-        foreach (GroupHelper::AVAILABLE_GROUPS as $group) {
-            $status = in_array($group, $userGroups) ? '✅ ' : '';
-            $buttons[] = [
-                'text' => $status . $group,
-                'callback_data' => 'toggle_group:' . $group
-            ];
-        }
-
-        // Chunk buttons into rows of 3 for a clean grid
-        $keyboard = [
-            'inline_keyboard' => array_chunk($buttons, 3)
-        ];
-
-        $message = "*Оберіть черги для отримання сповіщень зі звуком:*\n\n" .
-            "Натисніть на чергу, щоб увімкнути або вимкнути її\.\n\n" .
-            "Ви отримуватимете *сповіщення зі звуком* тільки для обраних черг\.";
-
         return [
             'chat_id' => $chat->unique_id,
-            'text' => $message,
-            'parse_mode' => 'MarkdownV2',
-            'reply_markup' => json_encode($keyboard),
+            ...self::groupsMenuUpdate($user),
         ];
     }
 
@@ -226,9 +255,11 @@ class MessageComposer
         $buttons = [];
 
         foreach (GroupHelper::AVAILABLE_GROUPS as $group) {
-            $status = in_array($group, $userGroups) ? '✅ ' : '';
             $buttons[] = [
-                'text' => $status . $group,
+                'text' => self::groupButtonText(
+                    $group,
+                    in_array($group, $userGroups) ? self::EMOJI_SELECTED : null
+                ),
                 'callback_data' => 'toggle_group:' . $group
             ];
         }
@@ -247,6 +278,167 @@ class MessageComposer
             'parse_mode' => 'MarkdownV2',
             'reply_markup' => json_encode($keyboard),
         ];
+    }
+
+    /**
+     * Compose a message with the current on/off state of all groups, with the
+     * user's groups marked on the left and groups without power on the right.
+     *
+     * @param Chat $chat
+     * @param User|null $user
+     * @param UpdatedInformation|null $latest
+     * @param Carbon|null $now
+     *
+     * @return array{chat_id: int, text: string, parse_mode: string, reply_markup?: string}
+     */
+    public static function groupsStatus(
+        Chat $chat,
+        ?User $user,
+        ?UpdatedInformation $latest,
+        ?Carbon $now = null
+    ): array {
+        if ($latest === null) {
+            return [
+                'chat_id' => $chat->unique_id,
+                'text' => 'Поки що немає даних про стан черг\.',
+                'parse_mode' => 'MarkdownV2',
+                'reply_markup' => json_encode(self::persistentKeyboard()),
+            ];
+        }
+
+        $now ??= Carbon::now();
+        $userGroups = $user?->interested_groups ?? [];
+        $statuses = GroupHelper::currentStatuses($latest->paragraphs, $now);
+        $buttons = [];
+
+        foreach ($statuses as $group => $status) {
+            $buttons[] = [
+                'text' => self::groupButtonText(
+                    $group,
+                    in_array($group, $userGroups) ? self::EMOJI_SELECTED : null,
+                    $status['off'] ? self::EMOJI_OFF : null
+                ),
+                'callback_data' => 'group_status:' . $group,
+            ];
+        }
+
+        $message = "Дані взяті з розпоряджень на дошці оголошень Закарпаттяобленерго\.\n\n" .
+            self::EMOJI_SELECTED . " \- ваші черги\n" .
+            self::EMOJI_OFF . " \- зараз *без світла*\n\n" .
+            "Натисніть на чергу, щоб переглянути *історію увімкнень і вимкнень*\.\n\n";
+
+        // Quick preview of the user's selected groups only
+        $selected = array_intersect_key($statuses, array_flip($userGroups));
+
+        $message .= empty($selected)
+            ? "Оберіть свої черги кнопкою *\"" . self::BUTTON_GROUPS . "\"*, щоб бачити тут їхній стан\."
+            : "*Швидкий перегляд обраних черг:*\n\n" . self::statusTimes($selected);
+
+        return [
+            'chat_id' => $chat->unique_id,
+            'text' => $message,
+            'parse_mode' => 'MarkdownV2',
+            'reply_markup' => json_encode(['inline_keyboard' => array_chunk($buttons, 3)]),
+        ];
+    }
+
+    /**
+     * Compose (MarkdownV2) lines with groups grouped by their current status
+     * and the time they switched to it: groups without power first, then
+     * groups with power, the latest switches first in both.
+     *
+     * @param array<string, array{off: bool, since: string|null}> $statuses
+     *
+     * @return string
+     */
+    public static function statusTimes(array $statuses): string
+    {
+        $blocks = [];
+
+        foreach ([true, false] as $off) {
+            $byTime = [];
+
+            foreach ($statuses as $group => $status) {
+                if ($status['off'] === $off) {
+                    $byTime[$status['since'] ?? ''][] = $group;
+                }
+            }
+
+            krsort($byTime, SORT_STRING);
+
+            $lines = [];
+
+            foreach ($byTime as $since => $groups) {
+                $lines[] = ($off ? self::EMOJI_OFF : self::EMOJI_ON)
+                    // Monospace time, so the lines stay aligned (digits have different widths)
+                    . ($since === '' ? '' : " з `{$since}`")
+                    // Monospace group names too, each one after two spaces. Inside
+                    // inline code only "`" and "\\" need escaping, group names have neither.
+                    . ':`  ' . implode('  ', $groups) . '`';
+            }
+
+            if (!empty($lines)) {
+                $blocks[] = implode("\n", $lines);
+            }
+        }
+
+        // Divider between the groups without power and the groups with power
+        return implode("\n" . self::DIVIDER . "\n", $blocks);
+    }
+
+    /**
+     * Compose a short (callback answer popup) text with the given group's
+     * current status and a journal of its latest switches. Telegram allows up
+     * to 200 characters there, so keep `$journalSize` small.
+     *
+     * @param string $group
+     * @param UpdatedInformation|null $latest
+     * @param Carbon|null $now
+     *
+     * @return string
+     */
+    public static function groupStatusText(
+        string $group,
+        ?UpdatedInformation $latest,
+        ?User $user = null,
+        ?Carbon $now = null,
+        int $journalSize = 4
+    ): string {
+        $entries = $latest
+            ? GroupHelper::history($latest->paragraphs, $now)[$group] ?? null
+            : null;
+
+        $current = $entries ? array_pop($entries) : null;
+
+        // Same emojis as on the group's button in the status table
+        $header = self::groupButtonText(
+            "Черга {$group}",
+            in_array($group, $user?->interested_groups ?? []) ? self::EMOJI_SELECTED : null,
+            ($current['off'] ?? false) ? self::EMOJI_OFF : null
+        );
+
+        $status = match (true) {
+            $entries === null => 'Немає даних',
+            $current === null => 'Світло є',
+            $current['off'] => "Без світла з {$current['time']}",
+            default => "Світло є з {$current['time']}",
+        };
+
+        $text = $header . "\n" . $status;
+
+        // Journal of the latest switches (including the current one), newest first
+        $journal = array_map(
+            fn (array $entry) => $entry['off']
+                ? self::EMOJI_OFF . " {$entry['time']} - вимкнули"
+                : self::EMOJI_ON . " {$entry['time']} - увімкнули",
+            array_slice(array_reverse([...$entries ?? [], ...($current ? [$current] : [])]), 0, $journalSize)
+        );
+
+        if (!empty($journal)) {
+            $text .= "\n\n" . implode("\n", $journal);
+        }
+
+        return $text;
     }
 
     /**

@@ -169,6 +169,22 @@ class WebhookController
             return;
         }
 
+        // Handle "group_status:X-Y" buttons (from the groups status table)
+        if (str_starts_with($data, 'group_status:')) {
+            $groupName = str_replace('group_status:', '', $data);
+
+            $this->api()->answerCallbackQuery([
+                'callback_query_id' => $query->getId(),
+                'text' => in_array($groupName, GroupHelper::AVAILABLE_GROUPS)
+                    ? MessageComposer::groupStatusText($groupName, $this->latest(), $user)
+                    : 'Невірна черга',
+                // Show a popup with an OK button instead of a barely visible toast
+                'show_alert' => true,
+            ]);
+
+            return;
+        }
+
         // Handle "toggle_group:X-Y" buttons
         if (str_starts_with($data, 'toggle_group:')) {
             $groupName = str_replace('toggle_group:', '', $data);
@@ -234,18 +250,13 @@ class WebhookController
             }
 
             if ($message->text === '/latest') {
-                $latest = UpdatedInformation::query()
-                    ->where('provider', 'Zakarpattia')
-                    ->latest()
-                    ->first();
-
-                $this->send(MessageComposer::added($latest, chat: $message->chat));
+                $this->send(MessageComposer::added($this->latest(), chat: $message->chat));
             }
         }
 
         // Handle reply keyboard button presses (as text messages)
         if ($message->type === 'text') {
-            if ($message->text === '⚙️ Обрати чергу') {
+            if ($message->text === MessageComposer::BUTTON_GROUPS) {
                 $user = User::query()
                     ->where('unique_id', $message->chat->user_id)
                     ->first();
@@ -255,15 +266,31 @@ class WebhookController
                 }
             }
 
-            if ($message->text === '📋 Актуальна інформація') {
-                $latest = UpdatedInformation::query()
-                    ->where('provider', 'Zakarpattia')
-                    ->latest()
+            if ($message->text === MessageComposer::BUTTON_BOARD) {
+                // Send with previous = null to show full content
+                $this->send(MessageComposer::added($this->latest(), null, $message->chat));
+            }
+
+            if ($message->text === MessageComposer::BUTTON_STATUS) {
+                $user = User::query()
+                    ->where('unique_id', $message->chat->user_id)
                     ->first();
 
-                // Send with previous = null to show full content
-                $this->send(MessageComposer::added($latest, null, $message->chat));
+                $this->send(MessageComposer::groupsStatus($message->chat, $user, $this->latest()));
             }
         }
+    }
+
+    /**
+     * Get the latest updated information fetched from the Zakarpattia provider.
+     *
+     * @return UpdatedInformation|null
+     */
+    protected function latest(): ?UpdatedInformation
+    {
+        return UpdatedInformation::query()
+            ->where('provider', 'Zakarpattia')
+            ->latest()
+            ->first();
     }
 }

@@ -2,11 +2,20 @@
 
 namespace App\Helpers;
 
+use Illuminate\Support\Carbon;
+
 /**
  * Class GroupHelper.
  */
 class GroupHelper
 {
+    /**
+     * Timezone the provider's directive times are published in.
+     *
+     * @var string
+     */
+    public const TIMEZONE = 'Europe/Kyiv';
+
     /**
      * Available electricity groups for users to subscribe to.
      *
@@ -98,6 +107,112 @@ class GroupHelper
 
         // Check if any of the user's interested groups are in the found groups
         return !empty(array_intersect($interestedGroups, $foundGroups));
+    }
+
+    /**
+     * Parse a directive paragraph from the provider's board, e.g.
+     * "В 04:00 відключаємо приєднання по ГПВ 2-1, 4-1, 6-1, 6-2 чергу".
+     *
+     * Returns null for paragraphs that aren't on/off directives.
+     *
+     * @param string $paragraph
+     *
+     * @return array{time: string, off: bool, groups: string[]}|null
+     */
+    public static function parseDirective(string $paragraph): ?array
+    {
+        if (!preg_match('/(\d{1,2})[:.](\d{2})\s+(\S+)/u', $paragraph, $matches)) {
+            return null;
+        }
+
+        $verb = mb_strtolower($matches[3]);
+
+        // Check "off" verbs first, since "відключаємо" contains "ключаємо" too
+        if (preg_match('/^(відключ|вимик|вимкн)/u', $verb)) {
+            $off = true;
+        } elseif (preg_match('/^(включ|вмик|увімкн|вімкн)/u', $verb)) {
+            $off = false;
+        } else {
+            return null;
+        }
+
+        $groups = array_values(array_intersect(
+            self::extractGroups($paragraph),
+            self::AVAILABLE_GROUPS
+        ));
+
+        if (empty($groups)) {
+            return null;
+        }
+
+        return [
+            'time' => sprintf('%02d:%s', $matches[1], $matches[2]),
+            'off' => $off,
+            'groups' => $groups,
+        ];
+    }
+
+    /**
+     * Resolve the on/off history of every group by replaying the board's
+     * directives (in chronological order) up to the current local time.
+     *
+     * Repeated directives that don't change a group's state (e.g. "turn off"
+     * for a group that is already off) are skipped, so every entry is a switch.
+     *
+     * @param array $paragraphs
+     * @param Carbon|null $now
+     *
+     * @return array<string, list<array{time: string, off: bool}>>
+     */
+    public static function history(array $paragraphs, ?Carbon $now = null): array
+    {
+        $time = ($now ?? Carbon::now())->copy()->setTimezone(self::TIMEZONE)->format('H:i');
+
+        $history = array_fill_keys(self::AVAILABLE_GROUPS, []);
+
+        $directives = array_values(array_filter(array_map(self::parseDirective(...), $paragraphs)));
+
+        // Stable sort by time, so directives with the same time keep the board's order
+        usort($directives, fn (array $a, array $b) => strcmp($a['time'], $b['time']));
+
+        foreach ($directives as $directive) {
+            if ($directive['time'] > $time) {
+                break;
+            }
+
+            foreach ($directive['groups'] as $group) {
+                $last = end($history[$group]);
+
+                if ($last !== false && $last['off'] === $directive['off']) {
+                    continue;
+                }
+
+                $history[$group][] = ['time' => $directive['time'], 'off' => $directive['off']];
+            }
+        }
+
+        return $history;
+    }
+
+    /**
+     * Resolve the current on/off state of every group (see `history()`).
+     *
+     * Groups that no past directive mentions are considered to be on.
+     *
+     * @param array $paragraphs
+     * @param Carbon|null $now
+     *
+     * @return array<string, array{off: bool, since: string|null}>
+     */
+    public static function currentStatuses(array $paragraphs, ?Carbon $now = null): array
+    {
+        return array_map(function (array $entries) {
+            $last = end($entries);
+
+            return $last === false
+                ? ['off' => false, 'since' => null]
+                : ['off' => $last['off'], 'since' => $last['time']];
+        }, self::history($paragraphs, $now));
     }
 
     /**
