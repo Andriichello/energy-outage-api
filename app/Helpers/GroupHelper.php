@@ -17,6 +17,21 @@ class GroupHelper
     public const TIMEZONE = 'Europe/Kyiv';
 
     /**
+     * Number of minutes in a day.
+     *
+     * @var int
+     */
+    public const MINUTES_IN_DAY = 24 * 60;
+
+    /**
+     * How far back (in minutes) a directive's time has to be compared to the
+     * previous directive on the board to be considered the next day's.
+     *
+     * @var int
+     */
+    public const DAY_ROLLOVER_GAP = 12 * 60;
+
+    /**
      * Available electricity groups for users to subscribe to.
      *
      * @var array
@@ -154,7 +169,9 @@ class GroupHelper
 
     /**
      * Resolve the on/off history of every group by replaying the board's
-     * directives (in chronological order) up to the current local time.
+     * directives (in chronological order, see `directives()`) up to the
+     * current local time. `day` is the index of the board's day the switch
+     * happened on (1 for directives past midnight, see `directives()`).
      *
      * Repeated directives that don't change a group's state (e.g. "turn off"
      * for a group that is already off) are skipped, so every entry is a switch.
@@ -162,36 +179,127 @@ class GroupHelper
      * @param array $paragraphs
      * @param Carbon|null $now
      *
-     * @return array<string, list<array{time: string, off: bool}>>
+     * @return array<string, list<array{time: string, off: bool, day: int}>>
      */
     public static function history(array $paragraphs, ?Carbon $now = null): array
     {
-        $time = ($now ?? Carbon::now())->copy()->setTimezone(self::TIMEZONE)->format('H:i');
+        return self::replay($paragraphs, $now)['past'];
+    }
 
-        $history = array_fill_keys(self::AVAILABLE_GROUPS, []);
+    /**
+     * Resolve the upcoming switches of every group: the board's directives
+     * scheduled after the current local time (soonest first).
+     *
+     * Like in `history()`, directives that don't change a group's state are
+     * skipped, taking the group's current state into account (e.g. "turn off"
+     * at 22:15 for a group that is already off isn't an upcoming switch).
+     *
+     * @param array $paragraphs
+     * @param Carbon|null $now
+     *
+     * @return array<string, list<array{time: string, off: bool, day: int}>>
+     */
+    public static function upcoming(array $paragraphs, ?Carbon $now = null): array
+    {
+        return self::replay($paragraphs, $now)['upcoming'];
+    }
 
-        $directives = array_values(array_filter(array_map(self::parseDirective(...), $paragraphs)));
+    /**
+     * Replay all the board's directives in chronological order and split each
+     * group's switches into past ones (up to the current local time) and
+     * upcoming ones (after it).
+     *
+     * @param array $paragraphs
+     * @param Carbon|null $now
+     *
+     * @return array{
+     *     past: array<string, list<array{time: string, off: bool, day: int}>>,
+     *     upcoming: array<string, list<array{time: string, off: bool, day: int}>>
+     * }
+     */
+    protected static function replay(array $paragraphs, ?Carbon $now = null): array
+    {
+        $past = array_fill_keys(self::AVAILABLE_GROUPS, []);
+        $upcoming = array_fill_keys(self::AVAILABLE_GROUPS, []);
+        $states = [];
 
-        // Stable sort by time, so directives with the same time keep the board's order
-        usort($directives, fn (array $a, array $b) => strcmp($a['time'], $b['time']));
+        $directives = self::directives($paragraphs);
+
+        if (empty($directives)) {
+            return ['past' => $past, 'upcoming' => $upcoming];
+        }
+
+        $local = ($now ?? Carbon::now())->copy()->setTimezone(self::TIMEZONE);
+        $nowAt = $local->hour * 60 + $local->minute;
+
+        // If the board runs past midnight and the current time is earlier than
+        // its first directive, then it's already the board's next day
+        if (end($directives)['day'] > 0 && $nowAt < $directives[0]['at']) {
+            $nowAt += self::MINUTES_IN_DAY;
+        }
 
         foreach ($directives as $directive) {
-            if ($directive['time'] > $time) {
-                break;
-            }
-
             foreach ($directive['groups'] as $group) {
-                $last = end($history[$group]);
-
-                if ($last !== false && $last['off'] === $directive['off']) {
+                if (($states[$group] ?? null) === $directive['off']) {
                     continue;
                 }
 
-                $history[$group][] = ['time' => $directive['time'], 'off' => $directive['off']];
+                $states[$group] = $directive['off'];
+                $entry = ['time' => $directive['time'], 'off' => $directive['off'], 'day' => $directive['day']];
+
+                if ($directive['at'] > $nowAt) {
+                    $upcoming[$group][] = $entry;
+                } else {
+                    $past[$group][] = $entry;
+                }
             }
         }
 
-        return $history;
+        return ['past' => $past, 'upcoming' => $upcoming];
+    }
+
+    /**
+     * Parse the board's directives and put them in chronological order.
+     *
+     * Directive times have no date, so the day is inferred from the board's
+     * order: a directive whose time is far earlier (more than `DAY_ROLLOVER_GAP`
+     * minutes) than the previous one's starts the next day, e.g. "00:30" after
+     * "21:30" at the bottom of the board. Smaller steps back are treated as
+     * out-of-order directives of the same day.
+     *
+     * @param array $paragraphs
+     *
+     * @return list<array{time: string, off: bool, groups: string[], day: int, at: int}>
+     *     where `at` is the minutes since the start of the board's first day
+     */
+    public static function directives(array $paragraphs): array
+    {
+        $directives = [];
+        $day = 0;
+        $previous = null;
+
+        foreach ($paragraphs as $paragraph) {
+            $directive = self::parseDirective($paragraph);
+
+            if ($directive === null) {
+                continue;
+            }
+
+            [$hours, $minutes] = array_map('intval', explode(':', $directive['time']));
+            $minute = $hours * 60 + $minutes;
+
+            if ($previous !== null && $previous - $minute > self::DAY_ROLLOVER_GAP) {
+                $day++;
+            }
+
+            $previous = $minute;
+            $directives[] = [...$directive, 'day' => $day, 'at' => $day * self::MINUTES_IN_DAY + $minute];
+        }
+
+        // Stable sort, so directives with the same time keep the board's order
+        usort($directives, fn (array $a, array $b) => $a['at'] <=> $b['at']);
+
+        return $directives;
     }
 
     /**
@@ -202,7 +310,7 @@ class GroupHelper
      * @param array $paragraphs
      * @param Carbon|null $now
      *
-     * @return array<string, array{off: bool, since: string|null}>
+     * @return array<string, array{off: bool, since: string|null, day: int|null}>
      */
     public static function currentStatuses(array $paragraphs, ?Carbon $now = null): array
     {
@@ -210,8 +318,8 @@ class GroupHelper
             $last = end($entries);
 
             return $last === false
-                ? ['off' => false, 'since' => null]
-                : ['off' => $last['off'], 'since' => $last['time']];
+                ? ['off' => false, 'since' => null, 'day' => null]
+                : ['off' => $last['off'], 'since' => $last['time'], 'day' => $last['day']];
         }, self::history($paragraphs, $now));
     }
 

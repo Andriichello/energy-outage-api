@@ -39,6 +39,11 @@ class MessageComposer
     public const DIVIDER = '——————————';
 
     /**
+     * Maximum length of a callback answer (popup) text allowed by Telegram.
+     */
+    public const POPUP_LIMIT = 200;
+
+    /**
      * Get the persistent reply keyboard markup.
      *
      * @return array
@@ -325,14 +330,25 @@ class MessageComposer
         $message = "Дані взяті з розпоряджень на дошці оголошень Закарпаттяобленерго\.\n\n" .
             self::EMOJI_SELECTED . " \- ваші черги\n" .
             self::EMOJI_OFF . " \- зараз *без світла*\n\n" .
-            "Натисніть на чергу, щоб переглянути *історію увімкнень і вимкнень*\.\n\n";
+            "Натисніть на чергу, щоб переглянути *історію та заплановані увімкнення і вимкнення*\.\n\n";
 
         // Quick preview of the user's selected groups only
         $selected = array_intersect_key($statuses, array_flip($userGroups));
 
-        $message .= empty($selected)
-            ? "Оберіть свої черги кнопкою *\"" . self::BUTTON_GROUPS . "\"*, щоб бачити тут їхній стан\."
-            : "*Швидкий перегляд обраних черг:*\n\n" . self::statusTimes($selected);
+        if (empty($selected)) {
+            $message .= "Оберіть свої черги кнопкою *\"" . self::BUTTON_GROUPS . "\"*, щоб бачити тут їхній стан\.";
+        } else {
+            $message .= "*Швидкий перегляд обраних черг:*\n\n" . self::statusTimes($selected);
+
+            $upcoming = array_intersect_key(
+                GroupHelper::upcoming($latest->paragraphs, $now),
+                array_flip($userGroups)
+            );
+
+            if (!empty(array_filter($upcoming))) {
+                $message .= "\n\n*Заплановано:*\n\n" . self::upcomingTimes($upcoming);
+            }
+        }
 
         return [
             'chat_id' => $chat->unique_id,
@@ -347,7 +363,7 @@ class MessageComposer
      * and the time they switched to it: groups without power first, then
      * groups with power, the latest switches first in both.
      *
-     * @param array<string, array{off: bool, since: string|null}> $statuses
+     * @param array<string, array{off: bool, since: string|null, day?: int|null}> $statuses
      *
      * @return string
      */
@@ -360,7 +376,9 @@ class MessageComposer
 
             foreach ($statuses as $group => $status) {
                 if ($status['off'] === $off) {
-                    $byTime[$status['since'] ?? ''][] = $group;
+                    // Prefix with the board's day, so switches past midnight sort as the latest
+                    $key = $status['since'] === null ? '' : ($status['day'] ?? 0) . ' ' . $status['since'];
+                    $byTime[$key][] = $group;
                 }
             }
 
@@ -368,7 +386,9 @@ class MessageComposer
 
             $lines = [];
 
-            foreach ($byTime as $since => $groups) {
+            foreach ($byTime as $key => $groups) {
+                $since = $key === '' ? '' : substr($key, -5);
+
                 $lines[] = ($off ? self::EMOJI_OFF : self::EMOJI_ON)
                     // Monospace time, so the lines stay aligned (digits have different widths)
                     . ($since === '' ? '' : " з `{$since}`")
@@ -387,13 +407,54 @@ class MessageComposer
     }
 
     /**
+     * Compose (MarkdownV2) lines with the upcoming switches of the given groups,
+     * grouped by the time they are scheduled at (soonest first).
+     *
+     * @param array<string, list<array{time: string, off: bool, day?: int}>> $upcoming
+     *
+     * @return string
+     */
+    public static function upcomingTimes(array $upcoming): string
+    {
+        $byTime = [];
+
+        foreach ($upcoming as $group => $entries) {
+            foreach ($entries as $entry) {
+                // Prefix with the board's day, so switches past midnight sort as the latest,
+                // turning off goes first among the switches at the same time
+                $byTime[($entry['day'] ?? 0) . ' ' . $entry['time'] . ($entry['off'] ? '0' : '1')][] = $group;
+            }
+        }
+
+        ksort($byTime, SORT_STRING);
+
+        $lines = [];
+
+        foreach ($byTime as $key => $groups) {
+            $off = str_ends_with($key, '0');
+
+            // Same monospace layout as in `statusTimes()`
+            $lines[] = ($off ? self::EMOJI_OFF : self::EMOJI_ON)
+                . ' о `' . substr($key, -6, 5) . '`'
+                . ':`  ' . implode('  ', $groups) . '`';
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /**
      * Compose a short (callback answer popup) text with the given group's
-     * current status and a journal of its latest switches. Telegram allows up
-     * to 200 characters there, so keep `$journalSize` small.
+     * current status, its upcoming switches and a journal of its latest
+     * switches. Telegram allows up to 200 characters there, so the oldest
+     * journal entries and the furthest upcoming ones are dropped (from the
+     * longer list first) until the text fits.
      *
      * @param string $group
      * @param UpdatedInformation|null $latest
+     * @param User|null $user
      * @param Carbon|null $now
+     * @param int $journalSize
+     * @param int $upcomingSize
      *
      * @return string
      */
@@ -402,11 +463,21 @@ class MessageComposer
         ?UpdatedInformation $latest,
         ?User $user = null,
         ?Carbon $now = null,
-        int $journalSize = 4
+        int $journalSize = 4,
+        int $upcomingSize = 3
     ): string {
         $entries = $latest
             ? GroupHelper::history($latest->paragraphs, $now)[$group] ?? null
             : null;
+
+        $upcoming = $latest
+            ? array_map(
+                fn (array $entry) => $entry['off']
+                    ? self::EMOJI_OFF . " {$entry['time']} - вимкнуть"
+                    : self::EMOJI_ON . " {$entry['time']} - увімкнуть",
+                array_slice(GroupHelper::upcoming($latest->paragraphs, $now)[$group] ?? [], 0, $upcomingSize)
+            )
+            : [];
 
         $current = $entries ? array_pop($entries) : null;
 
@@ -424,8 +495,6 @@ class MessageComposer
             default => "Світло є з {$current['time']}",
         };
 
-        $text = $header . "\n" . $status;
-
         // Journal of the latest switches (including the current one), newest first
         $journal = array_map(
             fn (array $entry) => $entry['off']
@@ -434,11 +503,46 @@ class MessageComposer
             array_slice(array_reverse([...$entries ?? [], ...($current ? [$current] : [])]), 0, $journalSize)
         );
 
-        if (!empty($journal)) {
-            $text .= "\n\n" . implode("\n", $journal);
+        $compose = function () use ($header, $status, &$upcoming, &$journal): string {
+            $text = $header . "\n" . $status;
+
+            if (!empty($upcoming)) {
+                $text .= "\n\nЗаплановано:\n" . implode("\n", $upcoming);
+            }
+
+            if (!empty($journal)) {
+                // Label the journal only when it needs to be told apart from the upcoming switches
+                $text .= "\n\n" . (empty($upcoming) ? '' : "Історія:\n") . implode("\n", $journal);
+            }
+
+            return $text;
+        };
+
+        $text = $compose();
+
+        while (self::popupLength($text) > self::POPUP_LIMIT && (count($journal) > 1 || count($upcoming) > 1)) {
+            // Trim the longer list, the journal first on a tie (upcoming switches matter more)
+            count($journal) >= count($upcoming) && count($journal) > 1
+                ? array_pop($journal)
+                : array_pop($upcoming);
+
+            $text = $compose();
         }
 
         return $text;
+    }
+
+    /**
+     * Length of a text the way Telegram counts it (in UTF-16 code units,
+     * so most emojis take two).
+     *
+     * @param string $text
+     *
+     * @return int
+     */
+    protected static function popupLength(string $text): int
+    {
+        return intdiv(strlen(mb_convert_encoding($text, 'UTF-16LE', 'UTF-8')), 2);
     }
 
     /**
