@@ -10,15 +10,33 @@ use Tests\TestCase;
 
 class NotifyGroupsTest extends TestCase
 {
-    public function test_users_without_groups_are_not_notified(): void
+    public function test_users_without_groups_are_notified_only_about_general_notices(): void
     {
+        $directives = ['В 08:00 відключаємо приєднання по ГПВ 3-1 чергу'];
+        $withNotice = [...$directives, 'Графіки можуть змінюватися протягом дня'];
+
+        $this->assertFalse(GroupHelper::shouldNotify($directives, null));
+        $this->assertFalse(GroupHelper::shouldNotify($directives, []));
+        $this->assertTrue(GroupHelper::shouldNotify($withNotice, null));
+        $this->assertTrue(GroupHelper::shouldNotify($withNotice, []));
+    }
+
+    public function test_added_message_for_users_without_groups_has_only_general_notices(): void
+    {
+        $previous = UpdatedInformation::make('Zakarpattia', 'demo', 'В 07:00 відключаємо приєднання по ГПВ 1-1 чергу');
         $paragraphs = [
-            'В 08:00 відключаємо приєднання по ГПВ 3-1 чергу',
+            'В 08:00 відключаємо приєднання по ГПВ 4.2 чергу',
             'Графіки можуть змінюватися протягом дня',
         ];
 
-        $this->assertFalse(GroupHelper::shouldNotify($paragraphs, null));
-        $this->assertFalse(GroupHelper::shouldNotify($paragraphs, []));
+        // Both when some paragraphs are added and when the whole board is new
+        foreach ([[$previous->content, ...$paragraphs], $paragraphs] as $board) {
+            $current = UpdatedInformation::make('Zakarpattia', 'demo', implode("\n\n", $board));
+            $text = MessageComposer::added($current, $previous, groups: [])['text'];
+
+            $this->assertStringContainsString('Графіки можуть змінюватися', $text);
+            $this->assertStringNotContainsString('4\.2', $text);
+        }
     }
 
     public function test_users_are_notified_when_their_group_is_mentioned(): void
@@ -83,7 +101,8 @@ class NotifyGroupsTest extends TestCase
             [$paragraphs[0], $paragraphs[2], $paragraphs[3]],
             GroupHelper::relevantParagraphs($paragraphs, ['3-1', '4-2'])
         );
-        $this->assertSame($paragraphs, GroupHelper::relevantParagraphs($paragraphs, []));
+        $this->assertSame([$paragraphs[2]], GroupHelper::relevantParagraphs($paragraphs, []));
+        $this->assertSame($paragraphs, GroupHelper::relevantParagraphs($paragraphs, null));
     }
 
     public function test_added_message_only_has_paragraphs_relevant_to_users_groups(): void

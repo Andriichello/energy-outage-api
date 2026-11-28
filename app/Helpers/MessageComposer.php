@@ -142,14 +142,13 @@ class MessageComposer
     public static function welcome(Chat $chat): array
     {
         $message = "\n*Привіт*\n" .
-            "Цей бот надсилатиме повідомлення про *оновлення графіку відключень* " .
-            "на сайті *Закарпаттяобленерго*\.\n\n" .
-            "Щоб отримувати сповіщення, *оберіть свої черги* кнопкою \n*\"" . self::BUTTON_GROUPS . "\"*\. " .
-            "Поки черги не обрані, бот не надсилатиме сповіщень\.\n\n" .
-            "Щоб переглянути всю актуальну інформацію з сайту, " .
-            "використовуйте кнопку \n*\"" . self::BUTTON_BOARD . "\"*\.\n\n" .
-            "Щоб побачити, які черги зараз без світла, " .
-            "використовуйте кнопку \n*\"" . self::escape(self::BUTTON_STATUS) . "\"*";
+            "Натисніть *\"" . self::escape(self::BUTTON_GROUPS) . "\"* та відмічайте ваші черги, " .
+            "щоб отримувати повідомлення зі змінами у розпорядженнях Закарпаттяобленерго " .
+            "про вкл/виключення світла\.\n\n" .
+            "Якщо немає обраних черг \- бот повідомлятиме лише про те що стосуються всіх черг\.\n\n" .
+            "Інші кнопки:\n" .
+            "*" . self::escape(self::BUTTON_BOARD) . "* — усі оголошення з сайту\n" .
+            "*" . self::escape(self::BUTTON_STATUS) . "* — які черги зараз без світла";
 
         return [
             'chat_id' => $chat->unique_id,
@@ -164,7 +163,8 @@ class MessageComposer
      *
      * If the user's interested groups are given, only the added paragraphs
      * relevant to them are included (see `GroupHelper::relevantParagraphs()`),
-     * unless the whole board is new: then it's always shown in full.
+     * unless the whole board is new: then it's shown in full. An empty list of
+     * groups (a user without groups) always keeps only general notices.
      *
      * @param UpdatedInformation $current
      * @param UpdatedInformation|null $previous
@@ -187,7 +187,9 @@ class MessageComposer
 
         $full = empty($previous) || count($current->paragraphs) === count($added);
 
-        if (!$full) {
+        // A whole new board is shown in full, except to users without groups
+        // (they only get general notices)
+        if (!$full || $groups === []) {
             $added = GroupHelper::relevantParagraphs($added, $groups);
         }
 
@@ -302,12 +304,10 @@ class MessageComposer
             ],
         ];
 
-        $message = "*Оберіть черги, для яких ви хочете отримувати сповіщення:*\n\n" .
-            "Натисніть на чергу, щоб увімкнути або вимкнути її\.\n\n" .
-            "Ви отримуватимете сповіщення *тільки для обраних черг* та загальні оголошення\. " .
-            "Поки не обрано жодної черги, бот не надсилатиме сповіщень\.\n\n" .
-            "Кнопка внизу вмикає або вимикає *звук сповіщень*\.\n\n" .
-            "Усю інформацію з сайту завжди можна переглянути кнопкою *\"" . self::BUTTON_BOARD . "\"*\.";
+        $message = "*Оберіть свої черги*\n\n" .
+            "Натисніть на чергу, щоб додати або прибрати її\. Обрані позначено " . self::EMOJI_SELECTED . "\.\n\n" .
+            "Сповіщення приходитимуть *лише про обрані черги* та загальні оголошення\.\n\n" .
+            "Нижня кнопка вмикає або вимикає *звук сповіщень*\.";
 
         return [
             'text' => $message,
@@ -363,7 +363,8 @@ class MessageComposer
             self::EMOJI_OFF . " \- зараз *без світла*\n\n" .
             "Натисніть на чергу, щоб переглянути *історію та заплановані увімкнення і вимкнення*\.\n\n";
 
-        // Quick preview of the user's selected groups only
+        // Quick preview of the user's selected groups only, at the bottom
+        // (right above the buttons)
         $selected = array_intersect_key($statuses, array_flip($userGroups));
 
         if (empty($selected)) {
@@ -504,8 +505,8 @@ class MessageComposer
         $upcoming = $latest
             ? array_map(
                 fn (array $entry) => $entry['off']
-                    ? self::EMOJI_OFF . " {$entry['time']} - вимкнуть"
-                    : self::EMOJI_ON . " {$entry['time']} - увімкнуть",
+                    ? self::EMOJI_OFF . " {$entry['time']} — вимкнуть"
+                    : self::EMOJI_ON . " {$entry['time']} — увімкнуть",
                 array_slice(GroupHelper::upcoming($latest->paragraphs, $now)[$group] ?? [], 0, $upcomingSize)
             )
             : [];
@@ -529,8 +530,8 @@ class MessageComposer
         // Journal of the latest switches (including the current one), newest first
         $journal = array_map(
             fn (array $entry) => $entry['off']
-                ? self::EMOJI_OFF . " {$entry['time']} - вимкнули"
-                : self::EMOJI_ON . " {$entry['time']} - увімкнули",
+                ? self::EMOJI_OFF . " {$entry['time']} — вимкнули"
+                : self::EMOJI_ON . " {$entry['time']} — увімкнули",
             array_slice(array_reverse([...$entries ?? [], ...($current ? [$current] : [])]), 0, $journalSize)
         );
 
@@ -635,15 +636,11 @@ class MessageComposer
     public static function announcement28112026(Chat $chat): array
     {
         $message = "\n*Оновлення бота*\n\n" .
-            "Тепер бот надсилає сповіщення *тільки для обраних вами черг*:\n\n" .
-            "• у повідомленні будуть лише рядки про ваші черги;\n" .
-            "• загальні оголошення без черг теж приходитимуть;\n" .
-            "• оновлення лише про інші черги більше не надсилатимуться\.\n\n" .
-            "*Якщо ви ще не обрали черги, сповіщення більше не приходитимуть*\. " .
-            "Оберіть їх кнопкою *\"" . self::BUTTON_GROUPS . "\"*\.\n\n" .
-            "Там же є кнопка *\"" . self::BUTTON_SOUND_ON . "\"*\. " .
-            "Натисніть її, щоб сповіщення приходили *без звуку*\. За замовчуванням звук увімкнено\.\n\n" .
-            "Усю інформацію з сайту Закарпаттяобленерго, як і раніше, можна переглянути кнопкою *\"" . self::BUTTON_BOARD . "\"*\.";
+            "Тепер бот надсилає повідомлення *лише про обрані вами черги* та загальні оголошення\. " .
+            "Повідомлення про інші черги не надсилатимуться\.\n\n" .
+            "Черги можна обрати, натиснувши *" . self::escape(self::BUTTON_GROUPS) . "*\. " .
+            "Там само можна вибрати, як приходитимуть повідомлення — *зі звуком чи без*\.\n\n" .
+            "Усі оголошення з сайту, як і раніше, показує кнопка *" . self::escape(self::BUTTON_BOARD) . "*\.";
 
         return [
             'chat_id' => $chat->unique_id,

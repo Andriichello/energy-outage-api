@@ -164,7 +164,7 @@ class WebhookController
         if (!$user) {
             $this->api()->answerCallbackQuery([
                 'callback_query_id' => $query->getId(),
-                'text' => 'Користувача не знайдено',
+                'text' => 'Надішліть /start, щоб почати',
             ]);
             return;
         }
@@ -177,7 +177,7 @@ class WebhookController
                 'callback_query_id' => $query->getId(),
                 'text' => in_array($groupName, GroupHelper::AVAILABLE_GROUPS)
                     ? MessageComposer::groupStatusText($groupName, $this->latest(), $user)
-                    : 'Невірна черга',
+                    : 'Такої черги немає',
                 // Show a popup with an OK button instead of a barely visible toast
                 'show_alert' => true,
             ]);
@@ -214,7 +214,7 @@ class WebhookController
             if (!in_array($groupName, GroupHelper::AVAILABLE_GROUPS)) {
                 $this->api()->answerCallbackQuery([
                     'callback_query_id' => $query->getId(),
-                    'text' => 'Невірна черга',
+                    'text' => 'Такої черги немає',
                 ]);
                 return;
             }
