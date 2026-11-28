@@ -623,4 +623,33 @@ class MessageComposer
             'reply_markup' => json_encode(self::persistentKeyboard()),
         ];
     }
+
+    /**
+     * Compose an announcement message about notifications only for the
+     * selected groups (sent on 28.11.2026).
+     *
+     * @param Chat $chat
+     *
+     * @return array{chat_id: int, text: string, parse_mode: string, reply_markup?: string}
+     */
+    public static function announcement28112026(Chat $chat): array
+    {
+        $message = "\n*Оновлення бота*\n\n" .
+            "Тепер бот надсилає сповіщення *тільки для обраних вами черг*:\n\n" .
+            "• у повідомленні будуть лише рядки про ваші черги;\n" .
+            "• загальні оголошення без черг теж приходитимуть;\n" .
+            "• оновлення лише про інші черги більше не надсилатимуться\.\n\n" .
+            "*Якщо ви ще не обрали черги, сповіщення більше не приходитимуть*\. " .
+            "Оберіть їх кнопкою *\"" . self::BUTTON_GROUPS . "\"*\.\n\n" .
+            "Там же є кнопка *\"" . self::BUTTON_SOUND_ON . "\"*\. " .
+            "Натисніть її, щоб сповіщення приходили *без звуку*\. За замовчуванням звук увімкнено\.\n\n" .
+            "Усю інформацію з сайту Закарпаттяобленерго, як і раніше, можна переглянути кнопкою *\"" . self::BUTTON_BOARD . "\"*\.";
+
+        return [
+            'chat_id' => $chat->unique_id,
+            'text' => $message,
+            'parse_mode' => 'MarkdownV2',
+            'reply_markup' => json_encode(self::persistentKeyboard()),
+        ];
+    }
 }
