@@ -324,6 +324,51 @@ class GroupHelper
     }
 
     /**
+     * Check if the user should be notified about the given (newly added)
+     * paragraphs of the board:
+     * - users without interested groups don't get notified at all (they have
+     *   to select groups first);
+     * - others only if any paragraph mentions one of their groups, or mentions
+     *   no group at all (general notices can affect any group).
+     *
+     * @param array $paragraphs
+     * @param array|null $interestedGroups
+     *
+     * @return bool
+     */
+    public static function shouldNotify(array $paragraphs, ?array $interestedGroups): bool
+    {
+        if (empty($interestedGroups)) {
+            return false;
+        }
+
+        return !empty(self::relevantParagraphs($paragraphs, $interestedGroups));
+    }
+
+    /**
+     * Filter the given paragraphs down to the ones relevant to the user: those
+     * that mention one of the user's interested groups, or no group at all
+     * (general notices). Users without interested groups get all paragraphs.
+     *
+     * @param array $paragraphs
+     * @param array|null $interestedGroups
+     *
+     * @return string[]
+     */
+    public static function relevantParagraphs(array $paragraphs, ?array $interestedGroups): array
+    {
+        if (empty($interestedGroups)) {
+            return array_values($paragraphs);
+        }
+
+        return array_values(array_filter($paragraphs, function (string $paragraph) use ($interestedGroups) {
+            $groups = array_intersect(self::extractGroups($paragraph), self::AVAILABLE_GROUPS);
+
+            return empty($groups) || !empty(array_intersect($interestedGroups, $groups));
+        }));
+    }
+
+    /**
      * Check if any paragraph in the array contains the user's interested groups.
      *
      * @param array $paragraphs

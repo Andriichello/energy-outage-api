@@ -52,10 +52,14 @@ class UpdatedInformationObserver
 
             // Compose a message with added paragraphs
             $message = MessageComposer::added($info, $previous);
-            $content = MessageComposer::unescape($message['text']);
+            $added = DiffHelper::added($info, $previous);
 
             // Log that information has been changed
             Log::info('Message', $message);
+
+            // Messages with only the paragraphs relevant to the user's groups,
+            // composed once per distinct set of groups
+            $messages = [];
 
             // Notify users that are subscribed to this provider
             User::query()
@@ -63,18 +67,31 @@ class UpdatedInformationObserver
                 ->join('chats', 'users.unique_id', '=', 'chats.user_id')
                 ->orderByDesc('chats.created_at')
                 ->select('users.*')
-                ->each(function (User $user) use ($info, $previous, $message, $content) {
+                ->each(function (User $user) use ($info, $previous, $added, &$messages) {
+                    // Skip users without interested groups, or whose groups aren't
+                    // mentioned in the new paragraphs (see `GroupHelper::shouldNotify()`)
+                    if (!GroupHelper::shouldNotify($added, $user->interested_groups)) {
+                        return;
+                    }
+
                     /** @var Chat|null $chat */
                     $chat = $user->chats()->latest()->first();
 
                     if ($chat) {
+                        $groups = $user->interested_groups ?? [];
+                        sort($groups);
+
+                        $messages[$key = implode(',', $groups)] ??= MessageComposer::added(
+                            $info,
+                            $previous,
+                            groups: $groups
+                        );
+
                         $this->send([
-                            ...$message,
+                            ...$messages[$key],
                             'chat_id' => $chat->unique_id,
-                            // Disable notification (silent) if user has interested groups
-                            // but none of them are mentioned in the new paragraphs
-                            'disable_notification' => !empty($user->interested_groups) &&
-                                !GroupHelper::containsInterestedGroups($content, $user->interested_groups)
+                            // Silent (no sound or vibration) if the user chose so
+                            'disable_notification' => (bool) $user->notify_silently,
                         ]);
                     }
                 });

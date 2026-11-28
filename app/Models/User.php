@@ -29,6 +29,7 @@ use Illuminate\Support\Collection;
  * @property boolean|null $is_bot
  * @property boolean|null $is_premium
  * @property array|null $interested_groups
+ * @property boolean $notify_silently
  *
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
@@ -52,6 +53,7 @@ class User extends Authenticatable
         'email',
         'password',
         'interested_groups',
+        'notify_silently',
 
         /** Telegram */
         'unique_id',
@@ -81,6 +83,7 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'interested_groups' => 'array',
+            'notify_silently' => 'boolean',
             'is_bot' => 'boolean',
             'is_premium' => 'boolean',
         ];

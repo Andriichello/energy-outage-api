@@ -21,6 +21,12 @@ class MessageComposer
     public const BUTTON_STATUS = '🪫 Подивитися увімк/вимк черги';
 
     /**
+     * Inline button labels of the notification sound toggle (in the groups menu).
+     */
+    public const BUTTON_SOUND_ON = '🔔 Сповіщення зараз зі звуком';
+    public const BUTTON_SOUND_OFF = '🔕 Сповіщення зараз без звуку';
+
+    /**
      * Emojis shown around group names in inline keyboards.
      */
     public const EMOJI_SELECTED = '✅';
@@ -138,9 +144,9 @@ class MessageComposer
         $message = "\n*Привіт*\n" .
             "Цей бот надсилатиме повідомлення про *оновлення графіку відключень* " .
             "на сайті *Закарпаттяобленерго*\.\n\n" .
-            "Щоб отримувати *гучні сповіщення* тільки для вашої черги, " .
-            "використовуйте кнопку \n*\"" . self::BUTTON_GROUPS . "\"*\.\n\n" .
-            "Щоб переглянути актуальну інформацію, " .
+            "Щоб отримувати сповіщення, *оберіть свої черги* кнопкою \n*\"" . self::BUTTON_GROUPS . "\"*\. " .
+            "Поки черги не обрані, бот не надсилатиме сповіщень\.\n\n" .
+            "Щоб переглянути всю актуальну інформацію з сайту, " .
             "використовуйте кнопку \n*\"" . self::BUTTON_BOARD . "\"*\.\n\n" .
             "Щоб побачити, які черги зараз без світла, " .
             "використовуйте кнопку \n*\"" . self::escape(self::BUTTON_STATUS) . "\"*";
@@ -156,10 +162,15 @@ class MessageComposer
     /**
      * Compose a message about new paragraphs being added to updated information.
      *
+     * If the user's interested groups are given, only the added paragraphs
+     * relevant to them are included (see `GroupHelper::relevantParagraphs()`),
+     * unless the whole board is new: then it's always shown in full.
+     *
      * @param UpdatedInformation $current
      * @param UpdatedInformation|null $previous
      * @param Chat|null $chat
      * @param bool $disableNotification
+     * @param array|null $groups
      *
      * @return array{text: string, parse_mode: string, disable_notification?: bool}
      */
@@ -167,14 +178,22 @@ class MessageComposer
         UpdatedInformation $current,
         ?UpdatedInformation $previous = null,
         ?Chat $chat = null,
-        bool $disableNotification = false
+        bool $disableNotification = false,
+        ?array $groups = null
     ): array {
         $added = DiffHelper::added($current, $previous);
-        $content = join("\n\n", $added);
 
         Log::info('added: ', ['added' => $added]);
 
-        $message = empty($previous) || count($current->paragraphs) === count($added)
+        $full = empty($previous) || count($current->paragraphs) === count($added);
+
+        if (!$full) {
+            $added = GroupHelper::relevantParagraphs($added, $groups);
+        }
+
+        $content = join("\n\n", $added);
+
+        $message = $full
             ? "\n*Актуальна інформація:*\n\n"
             : "";
 
@@ -269,14 +288,26 @@ class MessageComposer
             ];
         }
 
-        // Chunk buttons into rows of 3 for a clean grid
+        // Chunk buttons into rows of 3 for a clean grid, with the sound toggle
+        // on a full-width row below
         $keyboard = [
-            'inline_keyboard' => array_chunk($buttons, 3)
+            'inline_keyboard' => [
+                ...array_chunk($buttons, 3),
+                [
+                    [
+                        'text' => $user->notify_silently ? self::BUTTON_SOUND_OFF : self::BUTTON_SOUND_ON,
+                        'callback_data' => 'toggle_sound',
+                    ],
+                ],
+            ],
         ];
 
-        $message = "*Оберіть черги для отримання сповіщень зі звуком:*\n\n" .
+        $message = "*Оберіть черги, для яких ви хочете отримувати сповіщення:*\n\n" .
             "Натисніть на чергу, щоб увімкнути або вимкнути її\.\n\n" .
-            "Ви отримуватимете *сповіщення зі звуком* тільки для обраних черг\.";
+            "Ви отримуватимете сповіщення *тільки для обраних черг* та загальні оголошення\. " .
+            "Поки не обрано жодної черги, бот не надсилатиме сповіщень\.\n\n" .
+            "Кнопка внизу вмикає або вимикає *звук сповіщень*\.\n\n" .
+            "Усю інформацію з сайту завжди можна переглянути кнопкою *\"" . self::BUTTON_BOARD . "\"*\.";
 
         return [
             'text' => $message,

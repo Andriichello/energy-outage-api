@@ -185,6 +185,27 @@ class WebhookController
             return;
         }
 
+        // Handle the notification sound toggle (from the groups menu)
+        if ($data === 'toggle_sound') {
+            $user->update(['notify_silently' => !$user->notify_silently]);
+
+            // Update the keyboard to show the new state
+            $this->api()->editMessageText([
+                'chat_id' => $query->getMessage()->getChat()->getId(),
+                'message_id' => $query->getMessage()->getMessageId(),
+                ...MessageComposer::groupsMenuUpdate($user),
+            ]);
+
+            $this->api()->answerCallbackQuery([
+                'callback_query_id' => $query->getId(),
+                'text' => $user->notify_silently
+                    ? MessageComposer::BUTTON_SOUND_OFF
+                    : MessageComposer::BUTTON_SOUND_ON,
+            ]);
+
+            return;
+        }
+
         // Handle "toggle_group:X-Y" buttons
         if (str_starts_with($data, 'toggle_group:')) {
             $groupName = str_replace('toggle_group:', '', $data);
