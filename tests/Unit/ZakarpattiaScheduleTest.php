@@ -356,7 +356,7 @@ class ZakarpattiaScheduleTest extends TestCase
         // The subscriber is told about the new schedule, the admin isn't alerted
         $this->assertCount(1, $this->sent);
         $this->assertSame($subscriber->chats()->first()->unique_id, $this->sent[0]['chat_id']);
-        $this->assertStringContainsString('`08:00–10:00`', $this->sent[0]['text']);
+        $this->assertStringContainsString("🪫 о `08:00`:`  1-1`\n💡 о `10:00`:`  1-1`", $this->sent[0]['text']);
         Bugsnag::shouldNotHaveReceived('notifyError');
     }
 
@@ -471,7 +471,7 @@ class ZakarpattiaScheduleTest extends TestCase
         $this->assertCount(2, $alerts = $this->adminAlerts());
         $this->assertStringContainsString('тепер розпізнано', $alerts[1]);
         $this->assertCount(3, $this->sent);
-        $this->assertStringContainsString('`08:00–10:00`', end($this->sent)['text']);
+        $this->assertStringContainsString("🪫 о `08:00`:`  1-1`\n💡 о `10:00`:`  1-1`", end($this->sent)['text']);
     }
 
     public function testKeepsSyncingTheOtherDayWhenOneFails(): void

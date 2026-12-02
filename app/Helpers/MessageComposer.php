@@ -47,11 +47,6 @@ class MessageComposer
     public const DIVIDER = '——————————';
 
     /**
-     * Note under the schedule (plain text): it's the provider's forecast.
-     */
-    public const SCHEDULE_NOTE = 'Прогнозований графік Закарпаттяобленерго, фактичні вимкнення можуть відрізнятися.';
-
-    /**
      * Maximum length of a callback answer (popup) text allowed by Telegram.
      */
     public const POPUP_LIMIT = 200;
@@ -656,9 +651,11 @@ class MessageComposer
     }
 
     /**
-     * Compose a notification about a new schedule for the given groups. If it
-     * replaces an earlier schedule of the same day, it's an update, and the
-     * groups whose schedule changed show what it was.
+     * Compose a notification about a new schedule for the given groups, laid
+     * out like the schedule of the selected groups (see `schedule()`), with the
+     * image previewed below. If it replaces an earlier schedule of the same
+     * day, it's an update, and the earlier schedule of the groups it changes
+     * follows.
      *
      * @param ScheduleImage $image
      * @param ScheduleImage|null $previous
@@ -674,28 +671,30 @@ class MessageComposer
         ?Carbon $now = null
     ): array {
         $now = ($now ?? Carbon::now())->copy()->setTimezone(GroupHelper::TIMEZONE)->startOfDay();
-        $day = self::scheduleDay($image->date, $now);
 
-        $message = '*🗓 ' . self::escape($previous ? "Оновлено графік {$day}" : "Графік відключень {$day}") . "*\n\n";
+        $message = ($previous
+                ? "*🗓 Оновлено графік відключень для обраних черг*\n\n"
+                : "*🗓 Графік відключень для обраних черг*\n\n")
+            . '*' . self::escape(self::scheduleDay($image->date, $now, true)) . "*\n"
+            . self::scheduleTimes($image, $groups) . "\n"
+            . self::link('Зображення', $image->source_url);
 
-        foreach ($groups as $group) {
-            $slots = $image->slots[$group] ?? [];
-            $message .= self::scheduleLine($group, $slots);
+        $changed = $previous
+            ? array_values(array_filter(
+                $groups,
+                fn (string $group) => ($previous->slots[$group] ?? []) !== ($image->slots[$group] ?? [])
+            ))
+            : [];
 
-            if ($previous && ($previous->slots[$group] ?? []) !== $slots) {
-                $message .= '  ' . self::escape('(було: ' . self::intervalsText($previous->slots[$group] ?? []) . ')');
-            }
-
-            $message .= "\n";
+        if (!empty($changed)) {
+            $message .= "\n\n_Було:_\n" . self::scheduleTimes($previous, $changed);
         }
-
-        $message .= "\n_" . self::escape(self::SCHEDULE_NOTE) . "_ " . self::link('Зображення', $image->source_url);
 
         return [
             'text' => $message,
             'parse_mode' => 'MarkdownV2',
             'reply_markup' => json_encode(self::persistentKeyboard()),
-            'link_preview_options' => json_encode(['is_disabled' => true]),
+            'link_preview_options' => json_encode(['url' => $image->source_url, 'prefer_large_media' => true]),
         ];
     }
 

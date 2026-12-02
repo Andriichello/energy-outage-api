@@ -272,8 +272,21 @@ class ScheduleMessagesTest extends TestCase
 
         $text = $this->sent[0]['text'];
         $this->assertSame($text, $this->sent[1]['text']);
-        $this->assertStringStartsWith("*🗓 Графік відключень на завтра, 03\.12 \(четвер\)*\n\n", $text);
-        $this->assertStringContainsString("`1-1`  `08:00–10:00`\n`3-2`  без відключень\n", $text);
+
+        // Like the schedule of the selected groups, with the image previewed
+        $this->assertSame(
+            "*🗓 Графік відключень для обраних черг*\n\n" .
+            "*Завтра, 03\.12 \(четвер\)*\n" .
+            "🪫 о `08:00`:`  1-1`\n" .
+            "💡 о `10:00`:`  1-1`\n" .
+            "💡 без відключень:`  3-2`\n" .
+            '[Зображення](' . $image->source_url . ')',
+            $text
+        );
+        $this->assertSame(
+            ['url' => $image->source_url, 'prefer_large_media' => true],
+            json_decode($this->sent[0]['link_preview_options'], true)
+        );
     }
 
     public function testNotifiesAboutAnUpdatedScheduleOnlyUsersWhoseGroupsChanged(): void
@@ -287,8 +300,17 @@ class ScheduleMessagesTest extends TestCase
 
         $this->assertCount(1, $this->sent);
         $this->assertSame($changed->chats()->first()->unique_id, $this->sent[0]['chat_id']);
-        $this->assertStringStartsWith("*🗓 Оновлено графік на завтра, 03\.12 \(четвер\)*", $this->sent[0]['text']);
-        $this->assertStringContainsString('`1-1`  `12:00–14:00`  \(було: 08:00–10:00\)', $this->sent[0]['text']);
+        $this->assertSame(
+            "*🗓 Оновлено графік відключень для обраних черг*\n\n" .
+            "*Завтра, 03\.12 \(четвер\)*\n" .
+            "🪫 о `12:00`:`  1-1`\n" .
+            "💡 о `14:00`:`  1-1`\n" .
+            '[Зображення](' . $image->source_url . ")\n\n" .
+            "_Було:_\n" .
+            "🪫 о `08:00`:`  1-1`\n" .
+            "💡 о `10:00`:`  1-1`",
+            $this->sent[0]['text']
+        );
     }
 
     public function testDoesNotNotifyAboutPastOrFailedSchedules(): void
