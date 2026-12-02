@@ -209,6 +209,42 @@ class WebhookController
             return;
         }
 
+        // Handle "toggle_reminder:N" buttons (from the reminders menu)
+        if (str_starts_with($data, 'toggle_reminder:')) {
+            $minutes = (int) str_replace('toggle_reminder:', '', $data);
+
+            if (!array_key_exists($minutes, MessageComposer::REMINDER_OPTIONS)) {
+                $this->api()->answerCallbackQuery([
+                    'callback_query_id' => $query->getId(),
+                    'text' => 'Такого нагадування немає',
+                ]);
+
+                return;
+            }
+
+            $reminders = $user->reminders ?? [];
+            $reminders = in_array($minutes, $reminders)
+                ? array_diff($reminders, [$minutes])
+                : [...$reminders, $minutes];
+
+            sort($reminders);
+            $user->update(['reminders' => empty($reminders) ? null : array_values($reminders)]);
+
+            // Update the keyboard to show the new state
+            $this->api()->editMessageText([
+                'chat_id' => $query->getMessage()->getChat()->getId(),
+                'message_id' => $query->getMessage()->getMessageId(),
+                ...MessageComposer::remindersMenuUpdate($user),
+            ]);
+
+            $this->api()->answerCallbackQuery([
+                'callback_query_id' => $query->getId(),
+                'text' => '✅ Оновлено!',
+            ]);
+
+            return;
+        }
+
         // Handle "toggle_group:X-Y" buttons
         if (str_starts_with($data, 'toggle_group:')) {
             $groupName = str_replace('toggle_group:', '', $data);
@@ -291,6 +327,16 @@ class WebhookController
 
                 if ($user) {
                     $this->send(MessageComposer::groupsMenu($message->chat, $user));
+                }
+            }
+
+            if ($message->text === MessageComposer::BUTTON_REMINDERS) {
+                $user = User::query()
+                    ->where('unique_id', $message->chat->user_id)
+                    ->first();
+
+                if ($user) {
+                    $this->send(MessageComposer::remindersMenu($message->chat, $user));
                 }
             }
 

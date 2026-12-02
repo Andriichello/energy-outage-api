@@ -21,6 +21,16 @@ class MessageComposer
     public const BUTTON_BOARD = '📋 Актуальна інформація';
     public const BUTTON_STATUS = '🪫 Подивитися увімк/вимк черги';
     public const BUTTON_SCHEDULE = '🗓 Графік відключень';
+    public const BUTTON_REMINDERS = '⏰ Нагадування';
+
+    /**
+     * Reminder options: minutes before a scheduled outage => button label.
+     */
+    public const REMINDER_OPTIONS = [
+        15 => '15 хв',
+        30 => '30 хв',
+        60 => '1 год',
+    ];
 
     /**
      * Inline button labels of the notification sound toggle (in the groups menu).
@@ -62,13 +72,14 @@ class MessageComposer
             'keyboard' => [
                 [
                     ['text' => self::BUTTON_GROUPS],
-                    ['text' => self::BUTTON_BOARD],
+                    ['text' => self::BUTTON_REMINDERS],
                 ],
                 [
                     ['text' => self::BUTTON_STATUS],
                 ],
                 [
                     ['text' => self::BUTTON_SCHEDULE],
+                    ['text' => self::BUTTON_BOARD],
                 ],
             ],
             'resize_keyboard' => true,
@@ -319,6 +330,94 @@ class MessageComposer
             'text' => $message,
             'parse_mode' => 'MarkdownV2',
             'reply_markup' => json_encode($keyboard),
+        ];
+    }
+
+    /**
+     * Compose a reminders menu message: when to remind the user about
+     * scheduled outages of their groups.
+     *
+     * @param Chat $chat
+     * @param User $user
+     *
+     * @return array{chat_id: int, text: string, parse_mode: string, reply_markup: string}
+     */
+    public static function remindersMenu(Chat $chat, User $user): array
+    {
+        return [
+            'chat_id' => $chat->unique_id,
+            ...self::remindersMenuUpdate($user),
+        ];
+    }
+
+    /**
+     * Compose an updated reminders menu message (for editing the existing
+     * message): a row of toggles, the chosen ones marked like selected groups.
+     *
+     * @param User $user
+     *
+     * @return array{text: string, parse_mode: string, reply_markup: string}
+     */
+    public static function remindersMenuUpdate(User $user): array
+    {
+        $reminders = $user->reminders ?? [];
+        $buttons = [];
+
+        foreach (self::REMINDER_OPTIONS as $minutes => $label) {
+            $buttons[] = [
+                'text' => self::groupButtonText($label, in_array($minutes, $reminders) ? self::EMOJI_SELECTED : null),
+                'callback_data' => 'toggle_reminder:' . $minutes,
+            ];
+        }
+
+        $message = "*Нагадування про відключення*\n\n" .
+            "Оберіть, за скільки до вимкнення світла нагадувати про нього\. " .
+            "Можна обрати кілька, обрані позначено " . self::EMOJI_SELECTED . "\.\n\n";
+
+        $message .= empty(array_intersect(GroupHelper::AVAILABLE_GROUPS, $user->interested_groups ?? []))
+            ? "Нагадування приходять лише про обрані черги, тож оберіть їх кнопкою *\"" .
+                self::escape(self::BUTTON_GROUPS) . "\"*\."
+            : "Нагадування приходять лише про обрані черги\.";
+
+        return [
+            'text' => $message,
+            'parse_mode' => 'MarkdownV2',
+            'reply_markup' => json_encode(['inline_keyboard' => [$buttons]]),
+        ];
+    }
+
+    /**
+     * Compose a reminder about the scheduled outages of the given groups at
+     * the given time, e.g. "⏰ Через 15 хв вимкнуть світло" and
+     * "🪫 о `14:00`:`  3-1  4-2`".
+     *
+     * @param int $minutesLeft Minutes until the outage.
+     * @param Carbon $outageAt
+     * @param string[] $groups
+     *
+     * @return array{text: string, parse_mode: string, reply_markup: string}
+     */
+    public static function reminder(int $minutesLeft, Carbon $outageAt, array $groups): array
+    {
+        $hours = intdiv($minutesLeft, 60);
+        $minutes = $minutesLeft % 60;
+
+        $in = match (true) {
+            $hours === 0 => "{$minutes} хв",
+            $minutes === 0 => "{$hours} год",
+            default => "{$hours} год {$minutes} хв",
+        };
+
+        $time = $outageAt->copy()->setTimezone(GroupHelper::TIMEZONE)->format('H:i');
+
+        // Same layout as the upcoming switches in the groups status
+        $message = '*⏰ ' . self::escape("Через {$in} вимкнуть світло") . "*\n" .
+            self::upcomingTimes(array_fill_keys($groups, [['time' => $time, 'off' => true]]));
+
+        return [
+            'text' => $message,
+            'parse_mode' => 'MarkdownV2',
+            'reply_markup' => json_encode(self::persistentKeyboard()),
         ];
     }
 

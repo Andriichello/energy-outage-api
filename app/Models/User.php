@@ -30,6 +30,7 @@ use Illuminate\Support\Collection;
  * @property boolean|null $is_premium
  * @property array|null $interested_groups
  * @property boolean $notify_silently
+ * @property int[]|null $reminders Minutes before a scheduled outage to remind at.
  *
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
@@ -44,6 +45,23 @@ class User extends Authenticatable
     use HasFactory, Notifiable;
 
     /**
+     * Reminders users get unless they change them: 30 minutes before an outage.
+     *
+     * @var int[]
+     */
+    public const DEFAULT_REMINDERS = [30];
+
+    /**
+     * The model's default values for attributes (of new users).
+     *
+     * @var array
+     */
+    protected $attributes = [
+        // `DEFAULT_REMINDERS` as JSON
+        'reminders' => '[30]',
+    ];
+
+    /**
      * The attributes that are mass assignable.
      *
      * @var array<int, string>
@@ -54,6 +72,7 @@ class User extends Authenticatable
         'password',
         'interested_groups',
         'notify_silently',
+        'reminders',
 
         /** Telegram */
         'unique_id',
@@ -84,6 +103,7 @@ class User extends Authenticatable
             'password' => 'hashed',
             'interested_groups' => 'array',
             'notify_silently' => 'boolean',
+            'reminders' => 'array',
             'is_bot' => 'boolean',
             'is_premium' => 'boolean',
         ];

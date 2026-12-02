@@ -53,11 +53,13 @@ class GroupTimeline
      *     (chronological, each one changes the group's state).
      * @param int $nowAt Minutes since the start of today in Kyiv.
      * @param bool $hasData Whether there was a schedule or a board to build from.
+     * @param Carbon|null $today Start of today in Kyiv (now's day if null).
      */
     public function __construct(
         protected array $switches,
         protected int $nowAt,
-        protected bool $hasData
+        protected bool $hasData,
+        protected ?Carbon $today = null
     ) {
         //
     }
@@ -130,7 +132,8 @@ class GroupTimeline
         return new static(
             $switches,
             $local->hour * 60 + $local->minute,
-            !empty($plans) || $actual !== null
+            !empty($plans) || $actual !== null,
+            $today
         );
     }
 
@@ -176,6 +179,30 @@ class GroupTimeline
                 ))
             ),
             $this->switches
+        );
+    }
+
+    /**
+     * The times every group is turned off at after now, within `HORIZON`
+     * (soonest first, in Kyiv).
+     *
+     * @return array<string, list<Carbon>>
+     */
+    public function upcomingOutages(): array
+    {
+        $today = $this->today ?? Carbon::now(GroupHelper::TIMEZONE)->startOfDay();
+
+        return array_map(
+            fn (array $entries) => array_values(array_map(
+                function (array $entry) use ($today) {
+                    [$hours, $minutes] = array_map('intval', explode(':', $entry['time']));
+
+                    // By the wall clock, so days with a DST switch are right too
+                    return $today->copy()->addDays($entry['day'])->setTime($hours, $minutes);
+                },
+                array_filter($entries, fn (array $entry) => $entry['off'])
+            )),
+            $this->upcoming()
         );
     }
 
