@@ -148,6 +148,16 @@ class GroupTimeline
     }
 
     /**
+     * Start of the timeline's today in Kyiv, that entries' `day` is relative to.
+     *
+     * @return Carbon
+     */
+    public function today(): Carbon
+    {
+        return ($this->today ?? Carbon::now(GroupHelper::TIMEZONE)->startOfDay())->copy();
+    }
+
+    /**
      * Every group's switches up to now (oldest first).
      *
      * @return array<string, list<array{time: string, off: bool, day: int}>>
@@ -190,7 +200,7 @@ class GroupTimeline
      */
     public function upcomingOutages(): array
     {
-        $today = $this->today ?? Carbon::now(GroupHelper::TIMEZONE)->startOfDay();
+        $today = $this->today();
 
         return array_map(
             fn (array $entries) => array_values(array_map(

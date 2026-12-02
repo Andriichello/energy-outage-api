@@ -470,7 +470,7 @@ class MessageComposer
         if (empty($selected)) {
             $message .= "Оберіть свої черги кнопкою *\"" . self::BUTTON_GROUPS . "\"*, щоб бачити тут їхній стан\.";
         } else {
-            $message .= "*Швидкий перегляд обраних черг:*\n\n" . self::statusLines($selected, $timeline->upcoming());
+            $message .= "*Швидкий перегляд обраних черг:*\n\n" . self::statusLines($selected, $timeline->upcoming(), $timeline->today());
         }
 
         return [
@@ -482,61 +482,95 @@ class MessageComposer
     }
 
     /**
-     * Compose (MarkdownV2) lines with a line per group: its current status and
-     * its upcoming switches, e.g. "`1-1`  🪫 з `08:00` → 💡 `10:00`  🪫 `19:00`".
+     * Compose (MarkdownV2) lines with each group's current status (the state
+     * and the time it switched to it) and its upcoming switches below it,
+     * tomorrow's with the weekday, e.g.
+     *
+     *     1-1  🪫 08:00
+     *          💡 21:00
+     *          🪫 06:00 (четвер)
      *
      * @param array<string, array{off: bool, since: string|null, day?: int|null}> $statuses
      * @param array<string, list<array{time: string, off: bool, day?: int}>> $upcoming
+     * @param Carbon|null $today Start of today in Kyiv, that the switches' `day` is relative to.
      *
      * @return string
      */
-    public static function statusLines(array $statuses, array $upcoming): string
+    public static function statusLines(array $statuses, array $upcoming, ?Carbon $today = null): string
     {
+        $today ??= Carbon::now(GroupHelper::TIMEZONE)->startOfDay();
         $lines = [];
 
         foreach ($statuses as $group => $status) {
-            // Monospace group and times, so the lines stay aligned (digits have
-            // different widths). Inside inline code only "`" and "\\" need
-            // escaping, group names and times have neither.
-            $line = "`{$group}`  " . ($status['off'] ? self::EMOJI_OFF : self::EMOJI_ON)
-                . ($status['since'] === null ? '' : " з `{$status['since']}`");
+            $rows = [];
 
-            if (!empty($upcoming[$group])) {
-                $line .= ' → ' . self::switchesText($upcoming[$group]);
+            foreach ($upcoming[$group] ?? [] as $switch) {
+                $day = $switch['day'] ?? 0;
+
+                $rows[] = self::switchText($switch)
+                    . ($day >= 1 ? ' (' . self::weekday($today->copy()->addDays($day)) . ')' : '');
             }
 
-            $lines[] = $line;
+            $lines[] = self::alignedLines(
+                $group,
+                ($status['off'] ? self::EMOJI_OFF : self::EMOJI_ON) . ($status['since'] === null ? '' : " {$status['since']}"),
+                $rows
+            );
         }
 
-        return implode("\n", $lines);
+        // An empty line between the groups
+        return implode("\n\n", $lines);
     }
 
     /**
-     * Compose (MarkdownV2) switches in a row, e.g. "🪫 `08:00`  💡 `10:00`",
-     * with "завтра" before the first of tomorrow's switches (by their `day`,
-     * relative to today), e.g. "💡 `21:00`  завтра 🪫 `06:00`".
+     * Compose (MarkdownV2) monospace lines: the group and the first row, then
+     * the other rows aligned with the first one, e.g.
      *
-     * @param list<array{time: string, off: bool, day?: int}> $switches
+     *     1-1  🪫 08:00
+     *          💡 10:00
+     *
+     * Each line is inline code, so the padding has the group's width (spaces
+     * and digits have different widths otherwise). Inside inline code only "`"
+     * and "\\" need escaping, groups, times and weekdays have neither.
+     *
+     * @param string $group
+     * @param string $first
+     * @param string[] $rows
      *
      * @return string
      */
-    public static function switchesText(array $switches): string
+    public static function alignedLines(string $group, string $first, array $rows): string
     {
-        $parts = [];
-        $tomorrow = false;
+        $pad = str_repeat(' ', mb_strlen($group) + 2);
 
-        foreach ($switches as $switch) {
-            $marker = '';
+        return implode("\n", [
+            "`{$group}  {$first}`",
+            ...array_map(fn (string $row) => "`{$pad}{$row}`", $rows),
+        ]);
+    }
 
-            if (!$tomorrow && ($switch['day'] ?? 0) >= 1) {
-                $tomorrow = true;
-                $marker = 'завтра ';
-            }
+    /**
+     * Plain text of a switch, e.g. "🪫 08:00".
+     *
+     * @param array{time: string, off: bool} $switch
+     *
+     * @return string
+     */
+    public static function switchText(array $switch): string
+    {
+        return ($switch['off'] ? self::EMOJI_OFF : self::EMOJI_ON) . " {$switch['time']}";
+    }
 
-            $parts[] = $marker . ($switch['off'] ? self::EMOJI_OFF : self::EMOJI_ON) . " `{$switch['time']}`";
-        }
-
-        return implode('  ', $parts);
+    /**
+     * The date's weekday in Ukrainian, e.g. "четвер".
+     *
+     * @param Carbon $date
+     *
+     * @return string
+     */
+    public static function weekday(Carbon $date): string
+    {
+        return $date->copy()->locale('uk')->isoFormat('dddd');
     }
 
     /**
@@ -806,9 +840,12 @@ class MessageComposer
     }
 
     /**
-     * Compose (MarkdownV2) lines with the planned switches of the given groups,
-     * a line per group, e.g. "`1-1`  🪫 `08:00`  💡 `10:00`" or
-     * "`3-1`  💡 без відключень".
+     * Compose (MarkdownV2) lines with the planned switches of each of the given
+     * groups, aligned below each other (see `alignedLines()`), e.g.
+     *
+     *     1-1  🪫 08:00
+     *          💡 10:00
+     *     3-1  💡 без відключень
      *
      * @param ScheduleImage $image
      * @param string[] $groups
@@ -820,19 +857,18 @@ class MessageComposer
         $lines = [];
 
         foreach ($groups as $group) {
-            $switches = [];
+            $rows = [];
 
             foreach (ScheduleImageParser::intervals($image->slots[$group] ?? []) as $interval) {
-                $switches[] = ['time' => $interval['from'], 'off' => true];
-                $switches[] = ['time' => $interval['to'], 'off' => false];
+                $rows[] = self::switchText(['time' => $interval['from'], 'off' => true]);
+                $rows[] = self::switchText(['time' => $interval['to'], 'off' => false]);
             }
 
-            $lines[] = "`{$group}`  " . (empty($switches)
-                ? self::EMOJI_ON . ' без відключень'
-                : self::switchesText($switches));
+            $lines[] = self::alignedLines($group, array_shift($rows) ?? self::EMOJI_ON . ' без відключень', $rows);
         }
 
-        return implode("\n", $lines);
+        // An empty line between the groups
+        return implode("\n\n", $lines);
     }
 
     /**
@@ -864,7 +900,7 @@ class MessageComposer
     public static function scheduleDay(Carbon $date, Carbon $today, bool $heading = false): string
     {
         $date = Carbon::create($date->year, $date->month, $date->day, 0, 0, 0, GroupHelper::TIMEZONE);
-        $formatted = $date->format('d.m') . ' (' . $date->locale('uk')->isoFormat('dddd') . ')';
+        $formatted = $date->format('d.m') . ' (' . self::weekday($date) . ')';
 
         $relative = match ($date->toDateString()) {
             $today->toDateString() => 'сьогодні',

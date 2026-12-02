@@ -226,16 +226,19 @@ class GroupsStatusTest extends TestCase
 
         $this->assertStringEndsWith(
             "*Швидкий перегляд обраних черг:*\n\n" .
-            "`1-1`  🪫 з `07:30` → 💡 `09:30`\n" .
-            "`2-1`  🪫 з `04:00` → 💡 `10:09`\n" .
-            "`3-2`  🪫 з `08:00` → 💡 `10:09`\n" .
-            "`5-1`  💡 з `08:00`",
+            "`1-1  🪫 07:30`\n" .
+            "`     💡 09:30`\n\n" .
+            "`2-1  🪫 04:00`\n" .
+            "`     💡 10:09`\n\n" .
+            "`3-2  🪫 08:00`\n" .
+            "`     💡 10:09`\n\n" .
+            "`5-1  💡 08:00`",
             $message['text']
         );
 
         // Just the statuses once nothing is upcoming for the selected groups
         $message = MessageComposer::groupsStatus($chat, $user, $this->timeline($latest, $this->kyiv('12:00')));
-        $this->assertStringNotContainsString('→', $message['text']);
+        $this->assertStringEndsWith("`1-1  💡 09:30`\n\n`2-1  💡 10:09`\n\n`3-2  💡 10:09`\n\n`5-1  💡 08:00`", $message['text']);
     }
 
     public function test_upcoming_times_puts_turning_off_first_at_the_same_time(): void
@@ -338,9 +341,11 @@ class GroupsStatusTest extends TestCase
         $message = MessageComposer::groupsStatus($chat, $user, $this->timeline($latest, $this->kyiv('23:55')));
 
         $this->assertStringEndsWith(
-            "`3-2`  💡 з `17:25` → завтра 🪫 `00:00`\n" .
-            "`5-1`  🪫 з `20:30` → завтра 💡 `00:00`\n" .
-            "`6-1`  🪫 з `22:00`",
+            "`3-2  💡 17:25`\n" .
+            "`     🪫 00:00 (середа)`\n\n" .
+            "`5-1  🪫 20:30`\n" .
+            "`     💡 00:00 (середа)`\n\n" .
+            "`6-1  🪫 22:00`",
             $message['text']
         );
 
@@ -446,8 +451,11 @@ class GroupsStatusTest extends TestCase
         $this->assertStringStartsWith('Дані взяті з графіка відключень', $message['text']);
         $this->assertStringContainsString(
             "*Швидкий перегляд обраних черг:*\n\n" .
-            "`1-1`  💡 з `04:00` → 🪫 `07:30`  💡 `09:30`\n" .
-            "`2-1`  🪫 з `04:00` → 💡 `10:09`",
+            "`1-1  💡 04:00`\n" .
+            "`     🪫 07:30`\n" .
+            "`     💡 09:30`\n\n" .
+            "`2-1  🪫 04:00`\n" .
+            "`     💡 10:09`",
             $message['text']
         );
     }

@@ -215,7 +215,7 @@ class GroupTimelineTest extends TestCase
         );
     }
 
-    public function test_quick_view_marks_tomorrows_switches(): void
+    public function test_quick_view_lists_switches_within_a_day(): void
     {
         $today = $this->image('2026-12-02', ['1-1' => $this->slots(['08:00', '10:00'], ['19:00', '21:00'])]);
         $tomorrow = $this->image('2026-12-03', ['1-1' => $this->slots(['06:00', '08:00'])]);
@@ -223,11 +223,17 @@ class GroupTimelineTest extends TestCase
         $timeline = GroupTimeline::build(null, [$today, $tomorrow], $this->kyiv('09:00'));
 
         $this->assertSame(
-            "`1-1`  🪫 з `08:00` → 💡 `10:00`  🪫 `19:00`  💡 `21:00`  завтра 🪫 `06:00`  💡 `08:00`\n" .
-            "`4-2`  💡",
+            "`1-1  🪫 08:00`\n" .
+            "`     💡 10:00`\n" .
+            "`     🪫 19:00`\n" .
+            "`     💡 21:00`\n" .
+            "`     🪫 06:00 (четвер)`\n" .
+            "`     💡 08:00 (четвер)`\n\n" .
+            "`4-2  💡`",
             MessageComposer::statusLines(
                 array_intersect_key($timeline->currentStatuses(), array_flip(['1-1', '4-2'])),
-                $timeline->upcoming()
+                $timeline->upcoming(),
+                $timeline->today()
             )
         );
     }
