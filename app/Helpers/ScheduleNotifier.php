@@ -89,22 +89,28 @@ class ScheduleNotifier
     }
 
     /**
-     * Send a plain text message to the admins.
+     * Send a plain text message to the admins, with a large preview of the
+     * given image below it (otherwise without link previews).
      *
      * @param string $text
+     * @param string|null $imageUrl
      *
      * @return int Number of messages sent.
      * @throws TelegramSDKException
      */
-    public function alertAdmins(string $text): int
+    public function alertAdmins(string $text, ?string $imageUrl = null): int
     {
         $chatIds = $this->adminChatIds();
+
+        $preview = $imageUrl === null
+            ? ['is_disabled' => true]
+            : ['url' => $imageUrl, 'prefer_large_media' => true];
 
         foreach ($chatIds as $chatId) {
             $this->sender->send([
                 'chat_id' => $chatId,
                 'text' => $text,
-                'link_preview_options' => json_encode(['is_disabled' => true]),
+                'link_preview_options' => json_encode($preview),
             ]);
         }
 

@@ -276,7 +276,7 @@ class ZakarpattiaScheduleFetcher
                 "✅ Графік Закарпаття на %s тепер розпізнано.\n\n%s",
                 $image->date->format('d.m.Y'),
                 $image->source_url
-            ));
+            ), $image->source_url);
 
             $this->notifier->notifyUsers($image, $now);
         } elseif ($image->error !== $previousError) {
@@ -357,7 +357,7 @@ class ZakarpattiaScheduleFetcher
                 $titleDate ? ' (прочитано ' . $titleDate->format('d.m.Y') . ')' : '',
                 $expectedDate->format('d.m.Y'),
                 $url
-            ));
+            ), $url);
 
             return $expectedDate;
         }
@@ -399,7 +399,7 @@ class ZakarpattiaScheduleFetcher
             $image->error,
             $image->source_url,
             $image->storage_path
-        ));
+        ), $image->source_url);
     }
 
     /**

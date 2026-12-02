@@ -237,6 +237,22 @@ class ScheduleMessagesTest extends TestCase
         $this->assertArrayNotHasKey('parse_mode', $this->sent[0]);
     }
 
+    public function testPreviewsTheImageInAdminAlerts(): void
+    {
+        config(['services.telegram.admins' => ['424242']]);
+        $notifier = app(ScheduleNotifier::class);
+        $url = 'https://example.com/media/2026/12/abc_GPV.png';
+
+        $notifier->alertAdmins("⚠️ Test\n\n$url", $url);
+        $notifier->alertAdmins('⚠️ Test');
+
+        $this->assertSame(
+            ['url' => $url, 'prefer_large_media' => true],
+            json_decode($this->sent[0]['link_preview_options'], true)
+        );
+        $this->assertSame(['is_disabled' => true], json_decode($this->sent[1]['link_preview_options'], true));
+    }
+
     public function testAlertsNobodyWithoutAdmins(): void
     {
         config(['services.telegram.admins' => []]);
