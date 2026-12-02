@@ -576,11 +576,15 @@ class MessageComposer
     }
 
     /**
-     * Compose a message with the schedule of all groups for today and
-     * tomorrow, with the user's groups marked.
+     * Compose a message with the schedule for today and tomorrow of the
+     * user's groups (their switches by time, like in the groups status), or of
+     * all groups (their off intervals) if the user hasn't selected any.
      *
-     * A day whose image couldn't be parsed says so and links the image, and
-     * a day without an image says it isn't published yet.
+     * A day whose image couldn't be parsed says so and links the image. Today
+     * without an image says it isn't published yet, tomorrow without one is
+     * left out. One image is
+     * previewed below the message: the one that couldn't be parsed, otherwise
+     * tomorrow's, otherwise today's.
      *
      * @param Chat $chat
      * @param User|null $user
@@ -600,9 +604,18 @@ class MessageComposer
         $now = ($now ?? Carbon::now())->copy()->setTimezone(GroupHelper::TIMEZONE)->startOfDay();
         $userGroups = $user?->interested_groups ?? [];
 
-        $message = "*🗓 Графік відключень*\n\n";
+        $selected = array_values(array_intersect(GroupHelper::AVAILABLE_GROUPS, $userGroups));
+        $shown = empty($selected) ? GroupHelper::AVAILABLE_GROUPS : $selected;
+
+        $message = empty($selected)
+            ? "*🗓 Графік відключень*\n\n"
+            : "*🗓 Графік відключень для обраних черг*\n\n";
 
         foreach ([[$now, $today], [$now->copy()->addDay(), $tomorrow]] as [$date, $image]) {
+            if ($image === null && $date->isAfter($now)) {
+                continue;
+            }
+
             $message .= '*' . self::escape(self::scheduleDay($date, $now, true)) . "*\n";
 
             if ($image === null) {
@@ -610,31 +623,35 @@ class MessageComposer
             } elseif (!$image->isParsed()) {
                 $message .= "⚠️ Графік опубліковано, але не вдалося його розпізнати\. " .
                     "Перегляньте " . self::link('зображення', $image->source_url) . "\.\n\n";
-            } else {
-                foreach (GroupHelper::AVAILABLE_GROUPS as $group) {
-                    $mark = empty($userGroups)
-                        ? null
-                        : (in_array($group, $userGroups) ? self::EMOJI_SELECTED : self::EMOJI_SPACER);
-
-                    $message .= self::scheduleLine($group, $image->slots[$group] ?? [], $mark) . "\n";
+            } elseif (empty($selected)) {
+                foreach ($shown as $group) {
+                    $message .= self::scheduleLine($group, $image->slots[$group] ?? []) . "\n";
                 }
 
+                $message .= self::link('Зображення', $image->source_url) . "\n\n";
+            } else {
+                $message .= self::scheduleTimes($image, $selected) . "\n";
                 $message .= self::link('Зображення', $image->source_url) . "\n\n";
             }
         }
 
-        $message .= empty($userGroups)
-            ? "Оберіть свої черги кнопкою *\"" . self::escape(self::BUTTON_GROUPS) . "\"*, щоб їх було позначено тут\.\n\n"
-            : self::EMOJI_SELECTED . " \- ваші черги\.\n\n";
+        $preview = collect([$today, $tomorrow])->first(fn (?ScheduleImage $image) => $image && !$image->isParsed())
+            ?? $tomorrow
+            ?? $today;
 
-        $message .= '_' . self::escape(self::SCHEDULE_NOTE) . '_';
+        if (empty($selected)) {
+            $message .= "Оберіть свої черги кнопкою *\"" . self::escape(self::BUTTON_GROUPS) . "\"*, " .
+                "щоб бачити тут лише їх\.\n\n";
+        }
 
         return [
             'chat_id' => $chat->unique_id,
-            'text' => $message,
+            'text' => rtrim($message),
             'parse_mode' => 'MarkdownV2',
             'reply_markup' => json_encode(self::persistentKeyboard()),
-            'link_preview_options' => json_encode(['is_disabled' => true]),
+            'link_preview_options' => json_encode($preview === null
+                ? ['is_disabled' => true]
+                : ['url' => $preview->source_url, 'prefer_large_media' => true]),
         ];
     }
 
@@ -702,6 +719,45 @@ class MessageComposer
             : implode(', ', array_map(fn (array $i) => "`{$i['from']}–{$i['to']}`", $intervals));
 
         return ($mark === null ? '' : $mark . ' ') . "`{$group}`  {$text}";
+    }
+
+    /**
+     * Compose (MarkdownV2) lines with the planned switches of the given groups
+     * by time, in the same layout as `upcomingTimes()`, e.g.
+     * "🪫 о `14:00`:`  3-1  4-2`", then the groups without outages.
+     *
+     * @param ScheduleImage $image
+     * @param string[] $groups
+     *
+     * @return string
+     */
+    public static function scheduleTimes(ScheduleImage $image, array $groups): string
+    {
+        $switches = [];
+        $without = [];
+
+        foreach ($groups as $group) {
+            $intervals = ScheduleImageParser::intervals($image->slots[$group] ?? []);
+
+            if (empty($intervals)) {
+                $without[] = $group;
+
+                continue;
+            }
+
+            foreach ($intervals as $interval) {
+                $switches[$group][] = ['time' => $interval['from'], 'off' => true];
+                $switches[$group][] = ['time' => $interval['to'], 'off' => false];
+            }
+        }
+
+        $lines = empty($switches) ? [] : [self::upcomingTimes($switches)];
+
+        if (!empty($without)) {
+            $lines[] = self::EMOJI_ON . ' без відключень:`  ' . implode('  ', $without) . '`';
+        }
+
+        return implode("\n", $lines);
     }
 
     /**

@@ -137,19 +137,77 @@ class ScheduleMessagesTest extends TestCase
         $this->assertSame('`3-2`  без відключень', MessageComposer::scheduleLine('3-2', $this->slots()));
     }
 
-    public function testScheduleShowsAllGroupsWithTheUsersMarked(): void
+    public function testScheduleShowsOnlyTheUsersGroups(): void
     {
-        $user = $this->subscriber(['1-1']);
+        $user = $this->subscriber(['3-1', '1-1', '8-1']);
         $today = $this->image('2026-12-02', ['1-1' => $this->slots(['08:00', '10:00'])]);
 
-        $text = MessageComposer::schedule($user->chats()->first(), $user, $today, null, $this->now())['text'];
+        $message = MessageComposer::schedule($user->chats()->first(), $user, $today, null, $this->now());
+        $text = $message['text'];
 
-        $this->assertStringContainsString("*Сьогодні, 02\.12 \(середа\)*\n", $text);
-        $this->assertStringContainsString("✅ `1-1`  `08:00–10:00`\n", $text);
-        $this->assertStringContainsString(MessageComposer::EMOJI_SPACER . " `1-2`  без відключень\n", $text);
-        $this->assertStringContainsString('[Зображення](' . $today->source_url . ')', $text);
-        $this->assertStringContainsString("*Завтра, 03\.12 \(четвер\)*\nЩе не опубліковано\.", $text);
-        $this->assertStringContainsString('✅ \- ваші черги', $text);
+        // Switches by time, then groups without outages, without groups that aren't on the schedule
+        $this->assertSame(
+            "*🗓 Графік відключень для обраних черг*\n\n" .
+            "*Сьогодні, 02\.12 \(середа\)*\n" .
+            "🪫 о `08:00`:`  1-1`\n" .
+            "💡 о `10:00`:`  1-1`\n" .
+            "💡 без відключень:`  3-1`\n" .
+            '[Зображення](' . $today->source_url . ')',
+            $text
+        );
+        $this->assertStringNotContainsString('1-2', $text);
+        $this->assertStringNotContainsString('8-1', $text);
+        $this->assertStringNotContainsString('✅', $text);
+        $this->assertStringNotContainsString('Прогнозований', $text);
+
+        // Tomorrow isn't published yet, so it's left out
+        $this->assertStringNotContainsString('Завтра', $text);
+        $this->assertStringNotContainsString('Оберіть свої черги', $text);
+
+        // Today's image is previewed while tomorrow's isn't published
+        $this->assertSame(
+            ['url' => $today->source_url, 'prefer_large_media' => true],
+            json_decode($message['link_preview_options'], true)
+        );
+    }
+
+    public function testScheduleTimesGroupSwitchesByTime(): void
+    {
+        $image = $this->image('2026-12-02', [
+            '1-1' => $this->slots(['08:00', '10:00'], ['22:00', '24:00']),
+            '2-1' => $this->slots(['10:00', '12:00']),
+        ]);
+
+        // Turning off first at the same time, an outage until midnight ends at 24:00
+        $this->assertSame(
+            "🪫 о `08:00`:`  1-1`\n" .
+            "🪫 о `10:00`:`  2-1`\n" .
+            "💡 о `10:00`:`  1-1`\n" .
+            "💡 о `12:00`:`  2-1`\n" .
+            "🪫 о `22:00`:`  1-1`\n" .
+            "💡 о `24:00`:`  1-1`\n" .
+            "💡 без відключень:`  3-1  4-2`",
+            MessageComposer::scheduleTimes($image, ['1-1', '2-1', '3-1', '4-2'])
+        );
+        $this->assertSame('💡 без відключень:`  3-1`', MessageComposer::scheduleTimes($image, ['3-1']));
+    }
+
+    public function testSchedulePreviewsTheFailedImageThenTomorrowsThenNone(): void
+    {
+        $user = $this->subscriber(['1-1']);
+        $chat = $user->chats()->first();
+        $today = $this->image('2026-12-02');
+        $tomorrow = $this->image('2026-12-03');
+        $failedToday = $this->image('2026-12-02', status: 'failed');
+
+        $preview = fn (?ScheduleImage $today, ?ScheduleImage $tomorrow) => json_decode(
+            MessageComposer::schedule($chat, $user, $today, $tomorrow, $this->now())['link_preview_options'],
+            true
+        );
+
+        $this->assertSame(['url' => $failedToday->source_url, 'prefer_large_media' => true], $preview($failedToday, $tomorrow));
+        $this->assertSame(['url' => $tomorrow->source_url, 'prefer_large_media' => true], $preview($today, $tomorrow));
+        $this->assertSame(['is_disabled' => true], $preview(null, null));
     }
 
     public function testScheduleSaysAnImageCouldNotBeParsed(): void
@@ -158,16 +216,35 @@ class ScheduleMessagesTest extends TestCase
         $today = $this->image('2026-12-02', ['1-1' => $this->slots(['08:00', '10:00'])]);
         $tomorrow = $this->image('2026-12-03', status: 'failed');
 
-        $text = MessageComposer::schedule($user->chats()->first(), $user, $today, $tomorrow, $this->now())['text'];
+        $message = MessageComposer::schedule($user->chats()->first(), $user, $today, $tomorrow, $this->now());
+        $text = $message['text'];
 
-        // Without groups, nothing is marked and there's a hint
-        $this->assertStringContainsString("\n`1-1`  `08:00–10:00`\n", $text);
+        // Without groups, all of them are shown unmarked, with a hint
+        $this->assertStringStartsWith("*🗓 Графік відключень*\n\n", $text);
+        $this->assertStringContainsString("\n`1-1`  `08:00–10:00`\n`1-2`  без відключень\n", $text);
+        $this->assertStringContainsString("`6-2`  без відключень\n[Зображення]", $text);
         $this->assertStringContainsString('Оберіть свої черги', $text);
+
+        // The image that couldn't be parsed is previewed
+        $this->assertSame(
+            ['url' => $tomorrow->source_url, 'prefer_large_media' => true],
+            json_decode($message['link_preview_options'], true)
+        );
         $this->assertStringContainsString(
             "*Завтра, 03\.12 \(четвер\)*\n⚠️ Графік опубліковано, але не вдалося його розпізнати\. " .
             'Перегляньте [зображення](' . $tomorrow->source_url . ')',
             $text
         );
+    }
+
+    public function testScheduleSaysTodayIsNotPublishedYet(): void
+    {
+        $user = $this->subscriber(['1-1']);
+
+        $text = MessageComposer::schedule($user->chats()->first(), $user, null, null, $this->now())['text'];
+
+        $this->assertStringContainsString("*Сьогодні, 02\.12 \(середа\)*\nЩе не опубліковано\.", $text);
+        $this->assertStringNotContainsString('Завтра', $text);
     }
 
     public function testLatestImageOfADayIsShownEvenIfItFailed(): void
