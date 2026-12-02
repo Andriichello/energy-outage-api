@@ -215,6 +215,23 @@ class GroupTimelineTest extends TestCase
         );
     }
 
+    public function test_quick_view_marks_tomorrows_switches(): void
+    {
+        $today = $this->image('2026-12-02', ['1-1' => $this->slots(['08:00', '10:00'], ['19:00', '21:00'])]);
+        $tomorrow = $this->image('2026-12-03', ['1-1' => $this->slots(['06:00', '08:00'])]);
+
+        $timeline = GroupTimeline::build(null, [$today, $tomorrow], $this->kyiv('09:00'));
+
+        $this->assertSame(
+            "`1-1`  🪫 з `08:00` → 💡 `10:00`  🪫 `19:00`  💡 `21:00`  завтра 🪫 `06:00`  💡 `08:00`\n" .
+            "`4-2`  💡",
+            MessageComposer::statusLines(
+                array_intersect_key($timeline->currentStatuses(), array_flip(['1-1', '4-2'])),
+                $timeline->upcoming()
+            )
+        );
+    }
+
     public function test_current_uses_the_latest_board_and_parsed_schedules(): void
     {
         Carbon::setTestNow($this->kyiv('09:00'));

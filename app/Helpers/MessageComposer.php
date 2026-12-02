@@ -54,7 +54,6 @@ class MessageComposer
     /**
      * Divider line between blocks of text (no MarkdownV2 special characters).
      */
-    public const DIVIDER = '——————————';
 
     /**
      * Maximum length of a callback answer (popup) text allowed by Telegram.
@@ -471,13 +470,7 @@ class MessageComposer
         if (empty($selected)) {
             $message .= "Оберіть свої черги кнопкою *\"" . self::BUTTON_GROUPS . "\"*, щоб бачити тут їхній стан\.";
         } else {
-            $message .= "*Швидкий перегляд обраних черг:*\n\n" . self::statusTimes($selected);
-
-            $upcoming = array_intersect_key($timeline->upcoming(), array_flip($userGroups));
-
-            if (!empty(array_filter($upcoming))) {
-                $message .= "\n\n*Заплановано:*\n\n" . self::upcomingTimes($upcoming);
-            }
+            $message .= "*Швидкий перегляд обраних черг:*\n\n" . self::statusLines($selected, $timeline->upcoming());
         }
 
         return [
@@ -489,51 +482,61 @@ class MessageComposer
     }
 
     /**
-     * Compose (MarkdownV2) lines with groups grouped by their current status
-     * and the time they switched to it: groups without power first, then
-     * groups with power, the latest switches first in both.
+     * Compose (MarkdownV2) lines with a line per group: its current status and
+     * its upcoming switches, e.g. "`1-1`  🪫 з `08:00` → 💡 `10:00`  🪫 `19:00`".
      *
      * @param array<string, array{off: bool, since: string|null, day?: int|null}> $statuses
+     * @param array<string, list<array{time: string, off: bool, day?: int}>> $upcoming
      *
      * @return string
      */
-    public static function statusTimes(array $statuses): string
+    public static function statusLines(array $statuses, array $upcoming): string
     {
-        $blocks = [];
+        $lines = [];
 
-        foreach ([true, false] as $off) {
-            $byTime = [];
+        foreach ($statuses as $group => $status) {
+            // Monospace group and times, so the lines stay aligned (digits have
+            // different widths). Inside inline code only "`" and "\\" need
+            // escaping, group names and times have neither.
+            $line = "`{$group}`  " . ($status['off'] ? self::EMOJI_OFF : self::EMOJI_ON)
+                . ($status['since'] === null ? '' : " з `{$status['since']}`");
 
-            foreach ($statuses as $group => $status) {
-                if ($status['off'] === $off) {
-                    // Prefix with the board's day, so switches past midnight sort as the latest
-                    $key = $status['since'] === null ? '' : ($status['day'] ?? 0) . ' ' . $status['since'];
-                    $byTime[$key][] = $group;
-                }
+            if (!empty($upcoming[$group])) {
+                $line .= ' → ' . self::switchesText($upcoming[$group]);
             }
 
-            krsort($byTime, SORT_STRING);
-
-            $lines = [];
-
-            foreach ($byTime as $key => $groups) {
-                $since = $key === '' ? '' : substr($key, -5);
-
-                $lines[] = ($off ? self::EMOJI_OFF : self::EMOJI_ON)
-                    // Monospace time, so the lines stay aligned (digits have different widths)
-                    . ($since === '' ? '' : " з `{$since}`")
-                    // Monospace group names too, each one after two spaces. Inside
-                    // inline code only "`" and "\\" need escaping, group names have neither.
-                    . ':`  ' . implode('  ', $groups) . '`';
-            }
-
-            if (!empty($lines)) {
-                $blocks[] = implode("\n", $lines);
-            }
+            $lines[] = $line;
         }
 
-        // Divider between the groups without power and the groups with power
-        return implode("\n" . self::DIVIDER . "\n", $blocks);
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Compose (MarkdownV2) switches in a row, e.g. "🪫 `08:00`  💡 `10:00`",
+     * with "завтра" before the first of tomorrow's switches (by their `day`,
+     * relative to today), e.g. "💡 `21:00`  завтра 🪫 `06:00`".
+     *
+     * @param list<array{time: string, off: bool, day?: int}> $switches
+     *
+     * @return string
+     */
+    public static function switchesText(array $switches): string
+    {
+        $parts = [];
+        $tomorrow = false;
+
+        foreach ($switches as $switch) {
+            $marker = '';
+
+            if (!$tomorrow && ($switch['day'] ?? 0) >= 1) {
+                $tomorrow = true;
+                $marker = 'завтра ';
+            }
+
+            $parts[] = $marker . ($switch['off'] ? self::EMOJI_OFF : self::EMOJI_ON) . " `{$switch['time']}`";
+        }
+
+        return implode('  ', $parts);
     }
 
     /**
@@ -563,7 +566,7 @@ class MessageComposer
         foreach ($byTime as $key => $groups) {
             $off = str_ends_with($key, '0');
 
-            // Same monospace layout as in `statusTimes()`
+            // Monospace times and groups, so the lines stay aligned
             $lines[] = ($off ? self::EMOJI_OFF : self::EMOJI_ON)
                 . ' о `' . substr($key, -6, 5) . '`'
                 . ':`  ' . implode('  ', $groups) . '`';
@@ -664,7 +667,7 @@ class MessageComposer
 
     /**
      * Compose a message with the schedule for today and tomorrow of the
-     * user's groups (their switches by time, like in the groups status), or of
+     * user's groups (a line of switches per group, like in the groups status), or of
      * all groups (their off intervals) if the user hasn't selected any.
      *
      * A day whose image couldn't be parsed says so and links the image. Today
@@ -803,9 +806,9 @@ class MessageComposer
     }
 
     /**
-     * Compose (MarkdownV2) lines with the planned switches of the given groups
-     * by time, in the same layout as `upcomingTimes()`, e.g.
-     * "🪫 о `14:00`:`  3-1  4-2`", then the groups without outages.
+     * Compose (MarkdownV2) lines with the planned switches of the given groups,
+     * a line per group, e.g. "`1-1`  🪫 `08:00`  💡 `10:00`" or
+     * "`3-1`  💡 без відключень".
      *
      * @param ScheduleImage $image
      * @param string[] $groups
@@ -814,28 +817,19 @@ class MessageComposer
      */
     public static function scheduleTimes(ScheduleImage $image, array $groups): string
     {
-        $switches = [];
-        $without = [];
+        $lines = [];
 
         foreach ($groups as $group) {
-            $intervals = ScheduleImageParser::intervals($image->slots[$group] ?? []);
+            $switches = [];
 
-            if (empty($intervals)) {
-                $without[] = $group;
-
-                continue;
+            foreach (ScheduleImageParser::intervals($image->slots[$group] ?? []) as $interval) {
+                $switches[] = ['time' => $interval['from'], 'off' => true];
+                $switches[] = ['time' => $interval['to'], 'off' => false];
             }
 
-            foreach ($intervals as $interval) {
-                $switches[$group][] = ['time' => $interval['from'], 'off' => true];
-                $switches[$group][] = ['time' => $interval['to'], 'off' => false];
-            }
-        }
-
-        $lines = empty($switches) ? [] : [self::upcomingTimes($switches)];
-
-        if (!empty($without)) {
-            $lines[] = self::EMOJI_ON . ' без відключень:`  ' . implode('  ', $without) . '`';
+            $lines[] = "`{$group}`  " . (empty($switches)
+                ? self::EMOJI_ON . ' без відключень'
+                : self::switchesText($switches));
         }
 
         return implode("\n", $lines);

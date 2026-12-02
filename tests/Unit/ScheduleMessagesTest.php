@@ -145,13 +145,12 @@ class ScheduleMessagesTest extends TestCase
         $message = MessageComposer::schedule($user->chats()->first(), $user, $today, null, $this->now());
         $text = $message['text'];
 
-        // Switches by time, then groups without outages, without groups that aren't on the schedule
+        // A line per group in the schedule's order, without groups that aren't on the schedule
         $this->assertSame(
             "*🗓 Графік відключень для обраних черг*\n\n" .
             "*Сьогодні, 02\.12 \(середа\)*\n" .
-            "🪫 о `08:00`:`  1-1`\n" .
-            "💡 о `10:00`:`  1-1`\n" .
-            "💡 без відключень:`  3-1`\n" .
+            "`1-1`  🪫 `08:00`  💡 `10:00`\n" .
+            "`3-1`  💡 без відключень\n" .
             '[Зображення](' . $today->source_url . ')',
             $text
         );
@@ -171,25 +170,22 @@ class ScheduleMessagesTest extends TestCase
         );
     }
 
-    public function testScheduleTimesGroupSwitchesByTime(): void
+    public function testScheduleTimesListSwitchesByGroup(): void
     {
         $image = $this->image('2026-12-02', [
             '1-1' => $this->slots(['08:00', '10:00'], ['22:00', '24:00']),
             '2-1' => $this->slots(['10:00', '12:00']),
         ]);
 
-        // Turning off first at the same time, an outage until midnight ends at 24:00
+        // An outage until midnight ends at 24:00
         $this->assertSame(
-            "🪫 о `08:00`:`  1-1`\n" .
-            "🪫 о `10:00`:`  2-1`\n" .
-            "💡 о `10:00`:`  1-1`\n" .
-            "💡 о `12:00`:`  2-1`\n" .
-            "🪫 о `22:00`:`  1-1`\n" .
-            "💡 о `24:00`:`  1-1`\n" .
-            "💡 без відключень:`  3-1  4-2`",
+            "`1-1`  🪫 `08:00`  💡 `10:00`  🪫 `22:00`  💡 `24:00`\n" .
+            "`2-1`  🪫 `10:00`  💡 `12:00`\n" .
+            "`3-1`  💡 без відключень\n" .
+            "`4-2`  💡 без відключень",
             MessageComposer::scheduleTimes($image, ['1-1', '2-1', '3-1', '4-2'])
         );
-        $this->assertSame('💡 без відключень:`  3-1`', MessageComposer::scheduleTimes($image, ['3-1']));
+        $this->assertSame('`3-1`  💡 без відключень', MessageComposer::scheduleTimes($image, ['3-1']));
     }
 
     public function testScheduleSaysWhenItWasChecked(): void

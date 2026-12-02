@@ -226,20 +226,16 @@ class GroupsStatusTest extends TestCase
 
         $this->assertStringEndsWith(
             "*Швидкий перегляд обраних черг:*\n\n" .
-            "🪫 з `08:00`:`  3-2`\n" .
-            "🪫 з `07:30`:`  1-1`\n" .
-            "🪫 з `04:00`:`  2-1`\n" .
-            MessageComposer::DIVIDER . "\n" .
-            "💡 з `08:00`:`  5-1`\n\n" .
-            "*Заплановано:*\n\n" .
-            "💡 о `09:30`:`  1-1`\n" .
-            "💡 о `10:09`:`  2-1  3-2`",
+            "`1-1`  🪫 з `07:30` → 💡 `09:30`\n" .
+            "`2-1`  🪫 з `04:00` → 💡 `10:09`\n" .
+            "`3-2`  🪫 з `08:00` → 💡 `10:09`\n" .
+            "`5-1`  💡 з `08:00`",
             $message['text']
         );
 
-        // No planned section once nothing is upcoming for the selected groups
+        // Just the statuses once nothing is upcoming for the selected groups
         $message = MessageComposer::groupsStatus($chat, $user, $this->timeline($latest, $this->kyiv('12:00')));
-        $this->assertStringNotContainsString('Заплановано', $message['text']);
+        $this->assertStringNotContainsString('→', $message['text']);
     }
 
     public function test_upcoming_times_puts_turning_off_first_at_the_same_time(): void
@@ -331,22 +327,6 @@ class GroupsStatusTest extends TestCase
         $this->assertSame(['off' => true, 'since' => '23:30', 'day' => -1], $statuses['3-1']);
     }
 
-    public function test_status_times_put_switches_past_midnight_first(): void
-    {
-        $statuses = $this->timeline(self::BOARD_PAST_MIDNIGHT, $this->kyiv('00:02')->addDay())->currentStatuses();
-
-        $this->assertSame(
-            "🪫 з `00:00`:`  3-2  4-1`\n" .
-            "🪫 з `23:30`:`  3-1  6-2`\n" .
-            "🪫 з `22:00`:`  6-1`\n" .
-            MessageComposer::DIVIDER . "\n" .
-            "💡 з `00:00`:`  5-1  5-2`\n" .
-            "💡 з `23:30`:`  2-1  2-2`\n" .
-            "💡 з `20:30`:`  1-1  1-2  4-2`",
-            MessageComposer::statusTimes($statuses)
-        );
-    }
-
     public function test_groups_status_lists_switches_past_midnight_as_upcoming(): void
     {
         $chat = new Chat();
@@ -358,13 +338,9 @@ class GroupsStatusTest extends TestCase
         $message = MessageComposer::groupsStatus($chat, $user, $this->timeline($latest, $this->kyiv('23:55')));
 
         $this->assertStringEndsWith(
-            "🪫 з `22:00`:`  6-1`\n" .
-            "🪫 з `20:30`:`  5-1`\n" .
-            MessageComposer::DIVIDER . "\n" .
-            "💡 з `17:25`:`  3-2`\n\n" .
-            "*Заплановано:*\n\n" .
-            "🪫 о `00:00`:`  3-2`\n" .
-            "💡 о `00:00`:`  5-1`",
+            "`3-2`  💡 з `17:25` → завтра 🪫 `00:00`\n" .
+            "`5-1`  🪫 з `20:30` → завтра 💡 `00:00`\n" .
+            "`6-1`  🪫 з `22:00`",
             $message['text']
         );
 
@@ -470,10 +446,8 @@ class GroupsStatusTest extends TestCase
         $this->assertStringStartsWith('Дані взяті з графіка відключень', $message['text']);
         $this->assertStringContainsString(
             "*Швидкий перегляд обраних черг:*\n\n" .
-            "🪫 з `04:00`:`  2-1`\n" .
-            MessageComposer::DIVIDER . "\n" .
-            "💡 з `04:00`:`  1-1`\n\n" .
-            "*Заплановано:*",
+            "`1-1`  💡 з `04:00` → 🪫 `07:30`  💡 `09:30`\n" .
+            "`2-1`  🪫 з `04:00` → 💡 `10:09`",
             $message['text']
         );
     }
@@ -488,28 +462,6 @@ class GroupsStatusTest extends TestCase
 
         $this->assertStringNotContainsString('Швидкий перегляд', $message['text']);
         $this->assertStringEndsWith('щоб бачити тут їхній стан\\.', $message['text']);
-    }
-
-    public function test_status_times_groups_by_state_and_time(): void
-    {
-        $statuses = $this->timeline(self::BOARD, $this->kyiv('08:10'))->currentStatuses();
-
-        $this->assertSame(
-            "🪫 з `08:00`:`  3-2`\n" .
-            "🪫 з `07:30`:`  1-1  4-2  5-2`\n" .
-            "🪫 з `06:00`:`  1-2  3-1`\n" .
-            "🪫 з `04:00`:`  2-1`\n" .
-            MessageComposer::DIVIDER . "\n" .
-            "💡 з `08:00`:`  5-1`\n" .
-            "💡 з `07:30`:`  2-2  4-1  6-1  6-2`",
-            MessageComposer::statusTimes($statuses)
-        );
-
-        // Groups that no directive mentioned yet are listed without a time
-        $this->assertSame(
-            "💡:`  1-1  1-2  2-1  2-2  3-1  3-2  4-1  4-2  5-1  5-2  6-1  6-2`",
-            MessageComposer::statusTimes($this->timeline(self::BOARD, $this->kyiv('00:10'))->currentStatuses())
-        );
     }
 
     public function test_persistent_keyboard_has_full_width_status_button(): void
