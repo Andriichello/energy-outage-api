@@ -20,13 +20,17 @@ return new class extends Migration
             $table->string('option_key');
             $table->string('storage_path');
             $table->string('image_hash', 64);
+            // `parsed`, or `failed` (with the `error`) if the image couldn't be parsed
+            $table->string('status');
+            $table->text('error')->nullable();
             // The date read from the image's title, and the one expected from the option
             $table->date('title_date')->nullable();
             $table->date('expected_date');
             $table->date('date');
-            $table->json('slots');
+            $table->json('slots')->nullable();
             $table->timestamp('published_at')->nullable();
             $table->timestamp('fetched_at');
+            $table->timestamp('parsed_at')->nullable();
             $table->timestamps();
 
             $table->unique(['provider', 'source_path']);

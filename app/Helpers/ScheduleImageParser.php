@@ -93,7 +93,41 @@ class ScheduleImageParser
      *
      * @var float
      */
-    protected const FILLED_RATIO = 0.5;
+    protected const FILLED_RATIO = 0.85;
+
+    /**
+     * Maximum share of a cell's (inner) pixels that may be non-white for the
+     * cell to count as blank. Cells in between are partly filled, which the
+     * schedule doesn't have (e.g. it switched to quarter-hours), so they fail
+     * the parsing instead of being guessed.
+     *
+     * @var float
+     */
+    protected const BLANK_RATIO = 0.15;
+
+    /**
+     * How much (in any channel) a filled cell's color may differ from the color
+     * of its subgroup's label. A cell of another color has a meaning the parser
+     * doesn't know (e.g. a "possible outage" shade), so it fails the parsing.
+     *
+     * @var int
+     */
+    protected const CELL_COLOR_TOLERANCE = 60;
+
+    /**
+     * How much (in any channel) the labels of subgroups of the same group
+     * (e.g. 1-1 and 1-2) may differ, since they're painted the same color.
+     *
+     * @var int
+     */
+    protected const LABEL_COLOR_TOLERANCE = 30;
+
+    /**
+     * How far (in pixels) left of the hour columns the labels' column is looked for.
+     *
+     * @var int
+     */
+    protected const LABEL_SEARCH_WIDTH = 60;
 
     /**
      * Parse the image into the half-hour slots of each subgroup.
@@ -110,12 +144,14 @@ class ScheduleImageParser
     {
         $image = self::load($binary);
 
+        $groups = array_values($groups);
         $rows = self::rows($image, count($groups));
         $hours = self::hourLines($image, $rows);
+        $labels = self::labelColors($image, $rows, $hours[0], $groups);
 
         $schedule = [];
 
-        foreach (array_values($groups) as $index => $group) {
+        foreach ($groups as $index => $group) {
             [$top, $bottom] = $rows[$index];
 
             for ($slot = 0; $slot < self::SLOTS; $slot++) {
@@ -123,9 +159,27 @@ class ScheduleImageParser
                 $right = $hours[intdiv($slot, 2) + 1];
                 $middle = ($left + $right) / 2;
 
-                $schedule[$group][$slot] = $slot % 2 === 0
-                    ? self::isFilled($image, $left, $middle, $top, $bottom)
-                    : self::isFilled($image, $middle, $right, $top, $bottom);
+                [$ratio, $color] = $slot % 2 === 0
+                    ? self::cellFill($image, $left, $middle, $top, $bottom)
+                    : self::cellFill($image, $middle, $right, $top, $bottom);
+
+                if ($ratio > self::BLANK_RATIO && $ratio < self::FILLED_RATIO) {
+                    throw new RuntimeException(sprintf(
+                        'Schedule image cell of %s at %s is partly filled (%d%%).',
+                        $group, self::slotTime($slot), round($ratio * 100)
+                    ));
+                }
+
+                $filled = $ratio >= self::FILLED_RATIO;
+
+                if ($filled && self::colorDistance($color, $labels[$index]) > self::CELL_COLOR_TOLERANCE) {
+                    throw new RuntimeException(sprintf(
+                        'Schedule image cell of %s at %s has an unexpected color %s (the label is %s).',
+                        $group, self::slotTime($slot), self::hex($color), self::hex($labels[$index])
+                    ));
+                }
+
+                $schedule[$group][$slot] = $filled;
             }
         }
 
@@ -256,12 +310,84 @@ class ScheduleImageParser
         }
 
         $rows = array_slice($bands, -$count);
+        $heights = array_map(fn (array $row) => $row[1] - $row[0], $rows);
 
-        if (!self::evenlySpaced(array_map(fn (array $row) => $row[1] - $row[0], $rows))) {
+        if (!self::evenlySpaced($heights)) {
             throw new RuntimeException('Schedule image rows have different heights.');
         }
 
+        // The band above the rows (the header) must not look like a row too,
+        // otherwise there are more subgroups than expected
+        if (count($bands) > $count) {
+            [$top, $bottom] = $bands[count($bands) - $count - 1];
+
+            if (self::evenlySpaced([...$heights, $bottom - $top])) {
+                throw new RuntimeException(sprintf('Schedule image has more than %d rows.', $count));
+            }
+        }
+
         return $rows;
+    }
+
+    /**
+     * Find the color of each row's label (the subgroup's cell left of the hour
+     * columns), and check that subgroups of the same group (e.g. 1-1 and 1-2)
+     * share it, which tells the rows are matched to the right subgroups.
+     *
+     * @param GdImage $image
+     * @param list<array{0: int, 1: int}> $rows
+     * @param float $gridLeft The x of the first hour line.
+     * @param list<string> $groups
+     *
+     * @return list<array{0: int, 1: int, 2: int}>
+     */
+    protected static function labelColors(GdImage $image, array $rows, float $gridLeft, array $groups): array
+    {
+        $colors = [];
+
+        foreach ($rows as $index => [$top, $bottom]) {
+            $middle = intdiv($top + $bottom, 2);
+            $edge = null;
+
+            // The label's right edge: the first colored pixel left of the hour columns
+            for ($x = (int) floor($gridLeft) - 1; $x >= max(0, $gridLeft - self::LABEL_SEARCH_WIDTH); $x--) {
+                $color = self::rgb($image, $x, $middle);
+
+                if (min($color) < self::WHITE_MIN_CHANNEL && max($color) >= self::DARK_MAX_CHANNEL) {
+                    $edge = $x;
+                    break;
+                }
+            }
+
+            if ($edge === null) {
+                throw new RuntimeException("Schedule image has no label for {$groups[$index]}.");
+            }
+
+            // Average a narrow strip along the edge, away from the label's text
+            $colors[] = self::averageColor(
+                $image,
+                max(0, $edge - 8),
+                $edge - 2,
+                $top + (int) round(($bottom - $top) * self::CELL_MARGIN),
+                $bottom - (int) round(($bottom - $top) * self::CELL_MARGIN)
+            );
+        }
+
+        foreach ($groups as $index => $group) {
+            $next = $groups[$index + 1] ?? null;
+
+            if ($next !== null
+                && strtok($group, '-') === strtok($next, '-')
+                && self::colorDistance($colors[$index], $colors[$index + 1]) > self::LABEL_COLOR_TOLERANCE
+            ) {
+                throw new RuntimeException(sprintf(
+                    'Schedule image labels of %s and %s have different colors (%s and %s).',
+                    $group, $next, self::hex($colors[$index]), self::hex($colors[$index + 1])
+                ));
+            }
+        }
+
+        return $colors;
     }
 
     /**
@@ -356,8 +482,8 @@ class ScheduleImageParser
     }
 
     /**
-     * Check if a cell (between the given lines) is filled, i.e. if most of
-     * its inner pixels aren't white.
+     * Measure how much of a cell (between the given lines) is filled: the
+     * share of its inner pixels that aren't white, and their average color.
      *
      * @param GdImage $image
      * @param float $left
@@ -365,26 +491,90 @@ class ScheduleImageParser
      * @param int $top
      * @param int $bottom
      *
-     * @return bool
+     * @return array{0: float, 1: array{0: int, 1: int, 2: int}|null}
      */
-    protected static function isFilled(GdImage $image, float $left, float $right, int $top, int $bottom): bool
+    protected static function cellFill(GdImage $image, float $left, float $right, int $top, int $bottom): array
     {
         $marginX = ($right - $left) * self::CELL_MARGIN;
         $marginY = ($bottom - $top) * self::CELL_MARGIN;
 
+        $sum = [0, 0, 0];
         $filled = 0;
         $total = 0;
 
         for ($x = (int) ceil($left + $marginX); $x <= (int) floor($right - $marginX); $x++) {
             for ($y = (int) ceil($top + $marginY); $y <= (int) floor($bottom - $marginY); $y++) {
-                [$red, $green, $blue] = self::rgb($image, $x, $y);
+                $color = self::rgb($image, $x, $y);
+                $total++;
 
-                $filled += (int) (min($red, $green, $blue) < self::WHITE_MIN_CHANNEL);
+                if (min($color) < self::WHITE_MIN_CHANNEL) {
+                    $filled++;
+                    $sum = [$sum[0] + $color[0], $sum[1] + $color[1], $sum[2] + $color[2]];
+                }
+            }
+        }
+
+        if ($filled === 0) {
+            return [0.0, null];
+        }
+
+        return [$filled / $total, array_map(fn (int $channel) => (int) round($channel / $filled), $sum)];
+    }
+
+    /**
+     * Average color of the pixels in the given box (inclusive).
+     *
+     * @param GdImage $image
+     * @param int $left
+     * @param int $right
+     * @param int $top
+     * @param int $bottom
+     *
+     * @return array{0: int, 1: int, 2: int}
+     */
+    protected static function averageColor(GdImage $image, int $left, int $right, int $top, int $bottom): array
+    {
+        $sum = [0, 0, 0];
+        $total = 0;
+
+        for ($x = $left; $x <= $right; $x++) {
+            for ($y = $top; $y <= $bottom; $y++) {
+                $color = self::rgb($image, $x, $y);
+                $sum = [$sum[0] + $color[0], $sum[1] + $color[1], $sum[2] + $color[2]];
                 $total++;
             }
         }
 
-        return $total > 0 && $filled / $total >= self::FILLED_RATIO;
+        return array_map(fn (int $channel) => (int) round($channel / max(1, $total)), $sum);
+    }
+
+    /**
+     * The largest difference between two colors in any channel.
+     *
+     * @param array{0: int, 1: int, 2: int}|null $a
+     * @param array{0: int, 1: int, 2: int}|null $b
+     *
+     * @return int
+     */
+    protected static function colorDistance(?array $a, ?array $b): int
+    {
+        if ($a === null || $b === null) {
+            return PHP_INT_MAX;
+        }
+
+        return max(abs($a[0] - $b[0]), abs($a[1] - $b[1]), abs($a[2] - $b[2]));
+    }
+
+    /**
+     * Format a color as hex (for error messages).
+     *
+     * @param array{0: int, 1: int, 2: int}|null $color
+     *
+     * @return string
+     */
+    protected static function hex(?array $color): string
+    {
+        return $color === null ? 'none' : sprintf('#%02x%02x%02x', ...$color);
     }
 
     /**

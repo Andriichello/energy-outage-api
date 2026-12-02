@@ -1,0 +1,247 @@
+<?php
+
+namespace Tests\Unit;
+
+use App\Helpers\MessageComposer;
+use App\Helpers\ScheduleImageParser;
+use App\Helpers\ScheduleNotifier;
+use App\Helpers\TelegramSender;
+use App\Models\Chat;
+use App\Models\ScheduleImage;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
+use Tests\TestCase;
+
+class ScheduleMessagesTest extends TestCase
+{
+    use RefreshDatabase;
+
+    /**
+     * Messages sent via the fake Telegram sender.
+     *
+     * @var array<int, array>
+     */
+    protected array $sent = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $sent = &$this->sent;
+
+        $this->app->instance(TelegramSender::class, new class ($sent) extends TelegramSender {
+            public function __construct(protected array &$sent)
+            {
+                //
+            }
+
+            public function send(array $message): ?\Telegram\Bot\Objects\Message
+            {
+                $this->sent[] = $message;
+
+                return null;
+            }
+        });
+    }
+
+    /**
+     * 2026-12-02 10:00 in Kyiv.
+     */
+    protected function now(): Carbon
+    {
+        return Carbon::parse('2026-12-02 08:00:00', 'UTC');
+    }
+
+    /**
+     * Slots with the given off intervals, e.g. `['08:00', '10:00']`.
+     */
+    protected function slots(array ...$intervals): array
+    {
+        $slots = array_fill(0, ScheduleImageParser::SLOTS, false);
+
+        foreach ($intervals as [$from, $to]) {
+            $start = (int) substr($from, 0, 2) * 2 + (substr($from, 3) === '30' ? 1 : 0);
+            $end = (int) substr($to, 0, 2) * 2 + (substr($to, 3) === '30' ? 1 : 0);
+
+            for ($slot = $start; $slot < $end; $slot++) {
+                $slots[$slot] = true;
+            }
+        }
+
+        return $slots;
+    }
+
+    /**
+     * Save a schedule image for the given date with the given slots by group
+     * (others without outages).
+     */
+    protected function image(string $date, array $slots = [], string $status = 'parsed', ?Carbon $parsedAt = null): ScheduleImage
+    {
+        static $number = 0;
+        $number++;
+
+        $parsed = $status === 'parsed';
+
+        return ScheduleImage::query()->create([
+            'provider' => 'Zakarpattia',
+            'source_path' => "/media/2026/12/image{$number}_GPV.png",
+            'source_url' => "https://api-outage-zakarpat-energy.inneti.net/media/2026/12/image{$number}_GPV.png",
+            'option_key' => 'pw_gpv_image_today',
+            'storage_path' => "schedules/zakarpattia/2026/12/image{$number}_GPV.png",
+            'image_hash' => str_repeat('0', 64),
+            'status' => $status,
+            'error' => $parsed ? null : 'Schedule image has 0 rows, expected at least 12.',
+            'expected_date' => $date,
+            'date' => $date,
+            'slots' => $parsed
+                ? array_merge(array_fill_keys(['1-1', '1-2', '2-1', '2-2', '3-1', '3-2', '4-1', '4-2', '5-1', '5-2', '6-1', '6-2'], $this->slots()), $slots)
+                : null,
+            'fetched_at' => $parsedAt ?? $this->now(),
+            'parsed_at' => $parsed ? ($parsedAt ?? $this->now()) : null,
+        ]);
+    }
+
+    /**
+     * A user with the given groups and a chat with the bot.
+     */
+    protected function subscriber(array $groups, bool $silently = false, ?string $username = null): User
+    {
+        $user = User::factory()->create([
+            'interested_groups' => $groups,
+            'notify_silently' => $silently,
+            ...($username ? ['username' => $username] : []),
+        ]);
+
+        Chat::factory()->create(['user_id' => $user->unique_id, 'type' => 'private']);
+
+        return $user;
+    }
+
+    public function testNamesTheScheduleDay(): void
+    {
+        $today = Carbon::create(2026, 12, 2, 0, 0, 0, 'Europe/Kyiv');
+
+        $this->assertSame('на сьогодні, 02.12 (середа)', MessageComposer::scheduleDay($today, $today));
+        $this->assertSame('на завтра, 03.12 (четвер)', MessageComposer::scheduleDay($today->copy()->addDay(), $today));
+        $this->assertSame('на 05.12 (субота)', MessageComposer::scheduleDay($today->copy()->addDays(3), $today));
+        $this->assertSame('Завтра, 03.12 (четвер)', MessageComposer::scheduleDay($today->copy()->addDay(), $today, true));
+    }
+
+    public function testComposesAScheduleLine(): void
+    {
+        $this->assertSame(
+            '✅ `1-1`  `08:00–10:00`, `17:30–24:00`',
+            MessageComposer::scheduleLine('1-1', $this->slots(['08:00', '10:00'], ['17:30', '24:00']), '✅')
+        );
+        $this->assertSame('`3-2`  без відключень', MessageComposer::scheduleLine('3-2', $this->slots()));
+    }
+
+    public function testScheduleShowsAllGroupsWithTheUsersMarked(): void
+    {
+        $user = $this->subscriber(['1-1']);
+        $today = $this->image('2026-12-02', ['1-1' => $this->slots(['08:00', '10:00'])]);
+
+        $text = MessageComposer::schedule($user->chats()->first(), $user, $today, null, $this->now())['text'];
+
+        $this->assertStringContainsString("*Сьогодні, 02\.12 \(середа\)*\n", $text);
+        $this->assertStringContainsString("✅ `1-1`  `08:00–10:00`\n", $text);
+        $this->assertStringContainsString(MessageComposer::EMOJI_SPACER . " `1-2`  без відключень\n", $text);
+        $this->assertStringContainsString('[Зображення](' . $today->source_url . ')', $text);
+        $this->assertStringContainsString("*Завтра, 03\.12 \(четвер\)*\nЩе не опубліковано\.", $text);
+        $this->assertStringContainsString('✅ \- ваші черги', $text);
+    }
+
+    public function testScheduleSaysAnImageCouldNotBeParsed(): void
+    {
+        $user = $this->subscriber([]);
+        $today = $this->image('2026-12-02', ['1-1' => $this->slots(['08:00', '10:00'])]);
+        $tomorrow = $this->image('2026-12-03', status: 'failed');
+
+        $text = MessageComposer::schedule($user->chats()->first(), $user, $today, $tomorrow, $this->now())['text'];
+
+        // Without groups, nothing is marked and there's a hint
+        $this->assertStringContainsString("\n`1-1`  `08:00–10:00`\n", $text);
+        $this->assertStringContainsString('Оберіть свої черги', $text);
+        $this->assertStringContainsString(
+            "*Завтра, 03\.12 \(четвер\)*\n⚠️ Графік опубліковано, але не вдалося його розпізнати\. " .
+            'Перегляньте [зображення](' . $tomorrow->source_url . ')',
+            $text
+        );
+    }
+
+    public function testLatestImageOfADayIsShownEvenIfItFailed(): void
+    {
+        $this->image('2026-12-03', parsedAt: $this->now());
+        $failed = $this->image('2026-12-03', status: 'failed', parsedAt: $this->now()->addHour());
+
+        $latest = ScheduleImage::latestFor(Carbon::create(2026, 12, 3, 0, 0, 0, 'Europe/Kyiv'));
+
+        $this->assertTrue($failed->is($latest));
+    }
+
+    public function testNotifiesUsersWithGroupsAboutANewSchedule(): void
+    {
+        $loud = $this->subscriber(['1-1', '3-2']);
+        $silent = $this->subscriber(['3-2', '1-1'], silently: true);
+        $this->subscriber([]);
+        $image = $this->image('2026-12-03', ['1-1' => $this->slots(['08:00', '10:00'])]);
+
+        $sent = app(ScheduleNotifier::class)->notifyUsers($image, $this->now());
+
+        $this->assertSame(2, $sent);
+        $this->assertSame([$loud->chats()->first()->unique_id, $silent->chats()->first()->unique_id], array_column($this->sent, 'chat_id'));
+        $this->assertSame([false, true], array_column($this->sent, 'disable_notification'));
+
+        $text = $this->sent[0]['text'];
+        $this->assertSame($text, $this->sent[1]['text']);
+        $this->assertStringStartsWith("*🗓 Графік відключень на завтра, 03\.12 \(четвер\)*\n\n", $text);
+        $this->assertStringContainsString("`1-1`  `08:00–10:00`\n`3-2`  без відключень\n", $text);
+    }
+
+    public function testNotifiesAboutAnUpdatedScheduleOnlyUsersWhoseGroupsChanged(): void
+    {
+        $changed = $this->subscriber(['1-1']);
+        $this->subscriber(['2-1']);
+        $this->image('2026-12-03', ['1-1' => $this->slots(['08:00', '10:00'])], parsedAt: $this->now()->subHour());
+        $image = $this->image('2026-12-03', ['1-1' => $this->slots(['12:00', '14:00'])]);
+
+        app(ScheduleNotifier::class)->notifyUsers($image, $this->now());
+
+        $this->assertCount(1, $this->sent);
+        $this->assertSame($changed->chats()->first()->unique_id, $this->sent[0]['chat_id']);
+        $this->assertStringStartsWith("*🗓 Оновлено графік на завтра, 03\.12 \(четвер\)*", $this->sent[0]['text']);
+        $this->assertStringContainsString('`1-1`  `12:00–14:00`  \(було: 08:00–10:00\)', $this->sent[0]['text']);
+    }
+
+    public function testDoesNotNotifyAboutPastOrFailedSchedules(): void
+    {
+        $this->subscriber(['1-1']);
+        $notifier = app(ScheduleNotifier::class);
+
+        $this->assertSame(0, $notifier->notifyUsers($this->image('2026-12-01'), $this->now()));
+        $this->assertSame(0, $notifier->notifyUsers($this->image('2026-12-03', status: 'failed'), $this->now()));
+        $this->assertSame([], $this->sent);
+    }
+
+    public function testAlertsAdminsByUsernameOrChatId(): void
+    {
+        $admin = $this->subscriber([], username: 'Andriichello');
+        $this->subscriber([], username: 'someone');
+
+        config(['services.telegram.admins' => ['@andriichello', '424242', 'unknown']]);
+
+        $this->assertSame(2, app(ScheduleNotifier::class)->alertAdmins('⚠️ Test'));
+        $this->assertSame([$admin->chats()->first()->unique_id, 424242], array_column($this->sent, 'chat_id'));
+        $this->assertSame('⚠️ Test', $this->sent[0]['text']);
+        $this->assertArrayNotHasKey('parse_mode', $this->sent[0]);
+    }
+
+    public function testAlertsNobodyWithoutAdmins(): void
+    {
+        config(['services.telegram.admins' => []]);
+
+        $this->assertSame(0, app(ScheduleNotifier::class)->alertAdmins('⚠️ Test'));
+        $this->assertSame([], $this->sent);
+    }
+}

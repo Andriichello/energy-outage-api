@@ -3,6 +3,7 @@
 namespace App\Helpers;
 
 use App\Models\Chat;
+use App\Models\ScheduleImage;
 use App\Models\UpdatedInformation;
 use App\Models\User;
 use Illuminate\Support\Carbon;
@@ -19,6 +20,7 @@ class MessageComposer
     public const BUTTON_GROUPS = '⚙️ Обрати чергу';
     public const BUTTON_BOARD = '📋 Актуальна інформація';
     public const BUTTON_STATUS = '🪫 Подивитися увімк/вимк черги';
+    public const BUTTON_SCHEDULE = '🗓 Графік відключень';
 
     /**
      * Inline button labels of the notification sound toggle (in the groups menu).
@@ -45,6 +47,11 @@ class MessageComposer
     public const DIVIDER = '——————————';
 
     /**
+     * Note under the schedule (plain text): it's the provider's forecast.
+     */
+    public const SCHEDULE_NOTE = 'Прогнозований графік Закарпаттяобленерго, фактичні вимкнення можуть відрізнятися.';
+
+    /**
      * Maximum length of a callback answer (popup) text allowed by Telegram.
      */
     public const POPUP_LIMIT = 200;
@@ -64,6 +71,9 @@ class MessageComposer
                 ],
                 [
                     ['text' => self::BUTTON_STATUS],
+                ],
+                [
+                    ['text' => self::BUTTON_SCHEDULE],
                 ],
             ],
             'resize_keyboard' => true,
@@ -148,7 +158,8 @@ class MessageComposer
             "Якщо немає обраних черг \- бот повідомлятиме лише про те що стосуються всіх черг\.\n\n" .
             "Інші кнопки:\n" .
             "*" . self::escape(self::BUTTON_BOARD) . "* — усі оголошення з сайту\n" .
-            "*" . self::escape(self::BUTTON_STATUS) . "* — які черги зараз без світла";
+            "*" . self::escape(self::BUTTON_STATUS) . "* — які черги зараз без світла\n" .
+            "*" . self::escape(self::BUTTON_SCHEDULE) . "* — графік відключень на сьогодні та завтра";
 
         return [
             'chat_id' => $chat->unique_id,
@@ -565,6 +576,193 @@ class MessageComposer
     }
 
     /**
+     * Compose a message with the schedule of all groups for today and
+     * tomorrow, with the user's groups marked.
+     *
+     * A day whose image couldn't be parsed says so and links the image, and
+     * a day without an image says it isn't published yet.
+     *
+     * @param Chat $chat
+     * @param User|null $user
+     * @param ScheduleImage|null $today The latest image for today (see `ScheduleImage::latestFor()`).
+     * @param ScheduleImage|null $tomorrow The latest image for tomorrow.
+     * @param Carbon|null $now
+     *
+     * @return array{chat_id: int, text: string, parse_mode: string, reply_markup: string, link_preview_options: string}
+     */
+    public static function schedule(
+        Chat $chat,
+        ?User $user,
+        ?ScheduleImage $today,
+        ?ScheduleImage $tomorrow,
+        ?Carbon $now = null
+    ): array {
+        $now = ($now ?? Carbon::now())->copy()->setTimezone(GroupHelper::TIMEZONE)->startOfDay();
+        $userGroups = $user?->interested_groups ?? [];
+
+        $message = "*🗓 Графік відключень*\n\n";
+
+        foreach ([[$now, $today], [$now->copy()->addDay(), $tomorrow]] as [$date, $image]) {
+            $message .= '*' . self::escape(self::scheduleDay($date, $now, true)) . "*\n";
+
+            if ($image === null) {
+                $message .= "Ще не опубліковано\.\n\n";
+            } elseif (!$image->isParsed()) {
+                $message .= "⚠️ Графік опубліковано, але не вдалося його розпізнати\. " .
+                    "Перегляньте " . self::link('зображення', $image->source_url) . "\.\n\n";
+            } else {
+                foreach (GroupHelper::AVAILABLE_GROUPS as $group) {
+                    $mark = empty($userGroups)
+                        ? null
+                        : (in_array($group, $userGroups) ? self::EMOJI_SELECTED : self::EMOJI_SPACER);
+
+                    $message .= self::scheduleLine($group, $image->slots[$group] ?? [], $mark) . "\n";
+                }
+
+                $message .= self::link('Зображення', $image->source_url) . "\n\n";
+            }
+        }
+
+        $message .= empty($userGroups)
+            ? "Оберіть свої черги кнопкою *\"" . self::escape(self::BUTTON_GROUPS) . "\"*, щоб їх було позначено тут\.\n\n"
+            : self::EMOJI_SELECTED . " \- ваші черги\.\n\n";
+
+        $message .= '_' . self::escape(self::SCHEDULE_NOTE) . '_';
+
+        return [
+            'chat_id' => $chat->unique_id,
+            'text' => $message,
+            'parse_mode' => 'MarkdownV2',
+            'reply_markup' => json_encode(self::persistentKeyboard()),
+            'link_preview_options' => json_encode(['is_disabled' => true]),
+        ];
+    }
+
+    /**
+     * Compose a notification about a new schedule for the given groups. If it
+     * replaces an earlier schedule of the same day, it's an update, and the
+     * groups whose schedule changed show what it was.
+     *
+     * @param ScheduleImage $image
+     * @param ScheduleImage|null $previous
+     * @param string[] $groups
+     * @param Carbon|null $now
+     *
+     * @return array{text: string, parse_mode: string, reply_markup: string, link_preview_options: string}
+     */
+    public static function scheduleNotification(
+        ScheduleImage $image,
+        ?ScheduleImage $previous,
+        array $groups,
+        ?Carbon $now = null
+    ): array {
+        $now = ($now ?? Carbon::now())->copy()->setTimezone(GroupHelper::TIMEZONE)->startOfDay();
+        $day = self::scheduleDay($image->date, $now);
+
+        $message = '*🗓 ' . self::escape($previous ? "Оновлено графік {$day}" : "Графік відключень {$day}") . "*\n\n";
+
+        foreach ($groups as $group) {
+            $slots = $image->slots[$group] ?? [];
+            $message .= self::scheduleLine($group, $slots);
+
+            if ($previous && ($previous->slots[$group] ?? []) !== $slots) {
+                $message .= '  ' . self::escape('(було: ' . self::intervalsText($previous->slots[$group] ?? []) . ')');
+            }
+
+            $message .= "\n";
+        }
+
+        $message .= "\n_" . self::escape(self::SCHEDULE_NOTE) . "_ " . self::link('Зображення', $image->source_url);
+
+        return [
+            'text' => $message,
+            'parse_mode' => 'MarkdownV2',
+            'reply_markup' => json_encode(self::persistentKeyboard()),
+            'link_preview_options' => json_encode(['is_disabled' => true]),
+        ];
+    }
+
+    /**
+     * Compose a (MarkdownV2) line with a group's off intervals, e.g.
+     * "✅ `1-1`  `08:00–10:00`, `17:00–19:00`".
+     *
+     * @param string $group
+     * @param bool[] $slots
+     * @param string|null $mark Emoji (or spacer) in front of the group.
+     *
+     * @return string
+     */
+    public static function scheduleLine(string $group, array $slots, ?string $mark = null): string
+    {
+        $intervals = ScheduleImageParser::intervals($slots);
+
+        // Inside inline code only "`" and "\\" need escaping, times have neither
+        $text = empty($intervals)
+            ? 'без відключень'
+            : implode(', ', array_map(fn (array $i) => "`{$i['from']}–{$i['to']}`", $intervals));
+
+        return ($mark === null ? '' : $mark . ' ') . "`{$group}`  {$text}";
+    }
+
+    /**
+     * Plain text of a group's off intervals, e.g. "08:00–10:00, 17:00–19:00".
+     *
+     * @param bool[] $slots
+     *
+     * @return string
+     */
+    public static function intervalsText(array $slots): string
+    {
+        $intervals = ScheduleImageParser::intervals($slots);
+
+        return empty($intervals)
+            ? 'без відключень'
+            : implode(', ', array_map(fn (array $i) => "{$i['from']}–{$i['to']}", $intervals));
+    }
+
+    /**
+     * Name the schedule's day (plain text), e.g. "на завтра, 03.12 (четвер)",
+     * or "Завтра, 03.12 (четвер)" as a heading.
+     *
+     * @param Carbon $date
+     * @param Carbon $today
+     * @param bool $heading
+     *
+     * @return string
+     */
+    public static function scheduleDay(Carbon $date, Carbon $today, bool $heading = false): string
+    {
+        $date = Carbon::create($date->year, $date->month, $date->day, 0, 0, 0, GroupHelper::TIMEZONE);
+        $formatted = $date->format('d.m') . ' (' . $date->locale('uk')->isoFormat('dddd') . ')';
+
+        $relative = match ($date->toDateString()) {
+            $today->toDateString() => 'сьогодні',
+            $today->copy()->addDay()->toDateString() => 'завтра',
+            default => null,
+        };
+
+        if ($heading) {
+            return $relative === null ? $formatted : mb_convert_case($relative, MB_CASE_TITLE) . ', ' . $formatted;
+        }
+
+        return $relative === null ? "на {$formatted}" : "на {$relative}, {$formatted}";
+    }
+
+    /**
+     * Compose a (MarkdownV2) link.
+     *
+     * @param string $text
+     * @param string $url
+     *
+     * @return string
+     */
+    public static function link(string $text, string $url): string
+    {
+        // Inside the URL part only ")" and "\\" need escaping
+        return '[' . self::escape($text) . '](' . str_replace(['\\', ')'], ['\\\\', '\)'], $url) . ')';
+    }
+
+    /**
      * Length of a text the way Telegram counts it (in UTF-16 code units,
      * so most emojis take two).
      *
@@ -646,4 +844,5 @@ class MessageComposer
             'reply_markup' => json_encode(self::persistentKeyboard()),
         ];
     }
+
 }

@@ -10,11 +10,13 @@ use App\Helpers\GroupHelper;
 use App\Helpers\MessageComposer;
 use App\Models\Chat;
 use App\Models\Message;
+use App\Models\ScheduleImage;
 use App\Models\UpdatedInformation;
 use App\Models\User;
 use Bugsnag\BugsnagLaravel\Facades\Bugsnag;
 use Exception;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\Console\Output\ConsoleOutput;
 use Telegram\Bot\Api;
@@ -273,6 +275,10 @@ class WebhookController
             if ($message->text === '/latest') {
                 $this->send(MessageComposer::added($this->latest(), chat: $message->chat));
             }
+
+            if ($message->text === '/schedule') {
+                $this->sendSchedule($message);
+            }
         }
 
         // Handle reply keyboard button presses (as text messages)
@@ -299,7 +305,35 @@ class WebhookController
 
                 $this->send(MessageComposer::groupsStatus($message->chat, $user, $this->latest()));
             }
+
+            if ($message->text === MessageComposer::BUTTON_SCHEDULE) {
+                $this->sendSchedule($message);
+            }
         }
+    }
+
+    /**
+     * Send the schedule of today and tomorrow (see `MessageComposer::schedule()`).
+     *
+     * @param Message $message
+     *
+     * @return void
+     * @throws TelegramSDKException
+     */
+    protected function sendSchedule(Message $message): void
+    {
+        $user = User::query()
+            ->where('unique_id', $message->chat->user_id)
+            ->first();
+
+        $today = Carbon::now(GroupHelper::TIMEZONE)->startOfDay();
+
+        $this->send(MessageComposer::schedule(
+            $message->chat,
+            $user,
+            ScheduleImage::latestFor($today),
+            ScheduleImage::latestFor($today->copy()->addDay())
+        ));
     }
 
     /**

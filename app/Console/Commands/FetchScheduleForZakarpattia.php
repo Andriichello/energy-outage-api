@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Helpers\MessageComposer;
 use App\Helpers\ZakarpattiaScheduleFetcher;
 use Illuminate\Console\Command;
 
@@ -26,35 +27,39 @@ class FetchScheduleForZakarpattia extends Command
      */
     public function handle(ZakarpattiaScheduleFetcher $fetcher): int
     {
-        foreach ($fetcher->sync() as $day => ['status' => $status, 'image' => $image]) {
-            if ($image === null) {
+        $failed = false;
+
+        foreach ($fetcher->sync() as $day => ['status' => $status, 'image' => $image, 'error' => $error]) {
+            if ($status === ZakarpattiaScheduleFetcher::MISSING) {
                 $this->warn("No schedule for $day yet.");
 
                 continue;
             }
 
-            $title = $image->title_date?->toDateString() ?? 'unreadable';
+            if ($status === ZakarpattiaScheduleFetcher::FAILED) {
+                $failed = true;
+                $this->error("Schedule for $day failed: $error" . ($image ? " ({$image->source_url})" : ''));
+
+                continue;
+            }
 
             $this->info(sprintf(
                 'Schedule for %s (%s): %s, title date %s, expected %s, stored at %s',
                 $day,
                 $image->date->toDateString(),
                 $status,
-                $title,
+                $image->title_date?->toDateString() ?? 'unreadable',
                 $image->expected_date->toDateString(),
                 $image->storage_path
             ));
 
             $this->table(['Subgroup', 'Off'], array_map(
-                fn (string $group, array $intervals) => [
-                    $group,
-                    implode(', ', array_map(fn (array $i) => "{$i['from']}–{$i['to']}", $intervals)) ?: '—',
-                ],
-                array_keys($image->intervals),
-                $image->intervals
+                fn (string $group, array $slots) => [$group, MessageComposer::intervalsText($slots)],
+                array_keys($image->slots),
+                $image->slots
             ));
         }
 
-        return self::SUCCESS;
+        return $failed ? self::FAILURE : self::SUCCESS;
     }
 }

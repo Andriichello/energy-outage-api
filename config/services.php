@@ -28,6 +28,12 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    'telegram' => [
+        // Usernames (of users who started the bot) or chat ids to alert about
+        // problems, e.g. schedule images that couldn't be parsed
+        'admins' => array_filter(explode(',', (string) env('TELEGRAM_ADMINS', ''))),
+    ],
+
     'tesseract' => [
         'binary' => env('TESSERACT_BINARY', 'tesseract'),
     ],

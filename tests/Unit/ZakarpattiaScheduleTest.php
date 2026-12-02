@@ -4,8 +4,13 @@ namespace Tests\Unit;
 
 use App\Helpers\ScheduleImageParser;
 use App\Helpers\ScheduleTitleReader;
+use App\Helpers\TelegramSender;
 use App\Helpers\ZakarpattiaScheduleFetcher;
+use App\Models\Chat;
 use App\Models\ScheduleImage;
+use App\Models\User;
+use Bugsnag\BugsnagLaravel\Facades\Bugsnag;
+use GdImage;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Process\PendingProcess;
@@ -24,12 +29,17 @@ class ZakarpattiaScheduleTest extends TestCase
     /**
      * A real schedule image of 2026-12-02.
      */
-    protected const FIXTURE = __DIR__ . '/../Fixtures/zakarpattia-schedule-2026-12-02.png';
+    public const FIXTURE = __DIR__ . '/../Fixtures/zakarpattia-schedule-2026-12-02.png';
 
     /**
      * The fixture's path at the provider.
      */
     protected const SOURCE_PATH = '/media/2026/12/6b0f1224c3c23_GPV.png';
+
+    /**
+     * Where the fixture is stored on the `schedule_images` disk.
+     */
+    protected const STORAGE_PATH = 'schedules/zakarpattia/2026/12/6b0f1224c3c23_GPV.png';
 
     /**
      * What Tesseract reads from the fixture's title (with English data only).
@@ -39,7 +49,7 @@ class ZakarpattiaScheduleTest extends TestCase
     /**
      * Off intervals of the fixture, as read from the image.
      */
-    protected const EXPECTED = [
+    public const EXPECTED = [
         '1-1' => ['08:00–10:00'],
         '1-2' => ['14:00–17:00'],
         '2-1' => ['08:00–10:00', '17:00–19:00'],
@@ -53,6 +63,38 @@ class ZakarpattiaScheduleTest extends TestCase
         '6-1' => ['12:00–14:00', '17:00–19:00'],
         '6-2' => ['14:00–17:00'],
     ];
+
+    /**
+     * Messages sent via the fake Telegram sender.
+     *
+     * @var array<int, array>
+     */
+    protected array $sent = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Bugsnag::spy();
+        Storage::fake('schedule_images');
+        config(['services.telegram.admins' => ['111']]);
+
+        $sent = &$this->sent;
+
+        $this->app->instance(TelegramSender::class, new class ($sent) extends TelegramSender {
+            public function __construct(protected array &$sent)
+            {
+                //
+            }
+
+            public function send(array $message): ?\Telegram\Bot\Objects\Message
+            {
+                $this->sent[] = $message;
+
+                return null;
+            }
+        });
+    }
 
     /**
      * 2026-12-02 00:30 in Kyiv.
@@ -76,7 +118,7 @@ class ZakarpattiaScheduleTest extends TestCase
     /**
      * Encode a GD image as PNG.
      */
-    protected function png(\GdImage $image): string
+    protected function png(GdImage $image): string
     {
         ob_start();
         imagepng($image);
@@ -85,10 +127,34 @@ class ZakarpattiaScheduleTest extends TestCase
     }
 
     /**
+     * The fixture with a box painted over (inclusive coordinates). In the
+     * fixture, rows are at y 127–154 (1-1), 157–184 (1-2) … 487–514 (6-2), and
+     * hour lines at x 202.5, 277.5 … 2008.5 (~75.25px apart).
+     */
+    protected function paint(int $x1, int $y1, int $x2, int $y2, array $rgb): string
+    {
+        $image = imagecreatefrompng(self::FIXTURE);
+        imagefilledrectangle($image, $x1, $y1, $x2, $y2, imagecolorallocate($image, ...$rgb));
+
+        return $this->png($image);
+    }
+
+    /**
+     * A blank (white) image without the grid.
+     */
+    protected function blank(): string
+    {
+        $image = imagecreatetruecolor(2020, 530);
+        imagefill($image, 0, 0, imagecolorallocate($image, 255, 255, 255));
+
+        return $this->png($image);
+    }
+
+    /**
      * Fake the provider's API: today's image (with the given contents) and no
      * image for tomorrow.
      */
-    protected function fakeProvider(?string $image = null): void
+    protected function fakeProvider(?string $image = null, int $optionStatus = 200): void
     {
         $base = ZakarpattiaScheduleFetcher::BASE_URL;
 
@@ -97,7 +163,7 @@ class ZakarpattiaScheduleTest extends TestCase
                 'option_key' => 'pw_gpv_image_today',
                 'value' => self::SOURCE_PATH,
                 'date' => '2026-12-01T20:08:57+00:00',
-            ]]]),
+            ]]], $optionStatus),
             "$base/api/options?option_key=pw_gpv_image_tomorrow" => Http::response(['hydra:member' => [[
                 'option_key' => 'pw_gpv_image_tomorrow',
                 'value' => '',
@@ -115,6 +181,28 @@ class ZakarpattiaScheduleTest extends TestCase
         return Http::recorded(fn (Request $request) => str_contains($request->url(), '/media/'))->count();
     }
 
+    /**
+     * Messages sent to the admin (chat 111).
+     */
+    protected function adminAlerts(): array
+    {
+        return array_values(array_map(
+            fn (array $message) => $message['text'],
+            array_filter($this->sent, fn (array $message) => $message['chat_id'] === 111)
+        ));
+    }
+
+    /**
+     * A user with the given groups and a chat with the bot.
+     */
+    protected function subscriber(array $groups): User
+    {
+        $user = User::factory()->create(['interested_groups' => $groups]);
+        Chat::factory()->create(['user_id' => $user->unique_id, 'type' => 'private']);
+
+        return $user;
+    }
+
     public function testParsesAllSubgroupsFromTheImage(): void
     {
         $schedule = ScheduleImageParser::parse(file_get_contents(self::FIXTURE));
@@ -129,13 +217,11 @@ class ZakarpattiaScheduleTest extends TestCase
     public function testParsesHalfHourCells(): void
     {
         $image = imagecreatefrompng(self::FIXTURE);
-        $white = imagecolorallocate($image, 255, 255, 255);
-        $green = imagecolorallocate($image, 146, 208, 80);
 
-        // Clear 09:30–10:00 of 1-1 (the 09:00 hour spans x 880–955, the row y 126–154)
-        imagefilledrectangle($image, 919, 128, 953, 152, $white);
-        // Fill 23:30–24:00 of 6-2 (the 23:00 hour spans x 1933–2008, the row y 488–515)
-        imagefilledrectangle($image, 1972, 490, 2006, 513, $green);
+        // Clear 09:30–10:00 of 1-1
+        imagefilledrectangle($image, 919, 129, 953, 152, imagecolorallocate($image, 255, 255, 255));
+        // Fill 23:30–24:00 of 6-2 with its color
+        imagefilledrectangle($image, 1972, 489, 2006, 512, imagecolorallocate($image, 179, 126, 216));
 
         $schedule = ScheduleImageParser::parse($this->png($image));
 
@@ -145,14 +231,41 @@ class ZakarpattiaScheduleTest extends TestCase
         );
     }
 
+    public function testRejectsPartlyFilledCells(): void
+    {
+        // Half of 12:00–12:30 of 1-1 (as if the schedule had quarter-hours)
+        $image = $this->paint(1107, 129, 1124, 152, [254, 255, 0]);
+
+        $this->expectExceptionMessage('Schedule image cell of 1-1 at 12:00 is partly filled');
+
+        ScheduleImageParser::parse($image);
+    }
+
+    public function testRejectsCellsOfAnUnexpectedColor(): void
+    {
+        // 12:00–13:00 of 1-1 in grey (e.g. a "possible outage" shade)
+        $image = $this->paint(1107, 129, 1179, 152, [160, 160, 160]);
+
+        $this->expectExceptionMessage('Schedule image cell of 1-1 at 12:00 has an unexpected color #a0a0a0');
+
+        ScheduleImageParser::parse($image);
+    }
+
+    public function testRejectsRowsNotMatchingTheSubgroups(): void
+    {
+        // The label of 1-2 in the color of group 4, as if the rows were shifted
+        $image = $this->paint(106, 159, 194, 182, [1, 176, 241]);
+
+        $this->expectExceptionMessage('Schedule image labels of 1-1 and 1-2 have different colors');
+
+        ScheduleImageParser::parse($image);
+    }
+
     public function testRejectsImagesWithoutTheGrid(): void
     {
-        $image = imagecreatetruecolor(2020, 530);
-        imagefill($image, 0, 0, imagecolorallocate($image, 255, 255, 255));
-
         $this->expectException(RuntimeException::class);
 
-        ScheduleImageParser::parse($this->png($image));
+        ScheduleImageParser::parse($this->blank());
     }
 
     public function testRejectsNonImages(): void
@@ -214,18 +327,19 @@ class ZakarpattiaScheduleTest extends TestCase
 
     public function testFetchesStoresAndParsesANewImage(): void
     {
-        Storage::fake('schedule_images');
         Process::fake(['*' => Process::result(self::OCR_OUTPUT)]);
         $this->fakeProvider();
+        $subscriber = $this->subscriber(['1-1']);
 
         $results = app(ZakarpattiaScheduleFetcher::class)->sync($this->now());
 
-        $this->assertSame(['status' => 'missing', 'image' => null], $results['tomorrow']);
+        $this->assertSame(['status' => 'missing', 'image' => null, 'error' => null], $results['tomorrow']);
         $this->assertSame('new', $results['today']['status']);
 
         $image = $results['today']['image']->fresh();
-        $storagePath = 'schedules/zakarpattia/2026/12/6b0f1224c3c23_GPV.png';
 
+        $this->assertSame('parsed', $image->status);
+        $this->assertNull($image->error);
         $this->assertSame('Zakarpattia', $image->provider);
         $this->assertSame(self::SOURCE_PATH, $image->source_path);
         $this->assertSame('pw_gpv_image_today', $image->option_key);
@@ -233,21 +347,24 @@ class ZakarpattiaScheduleTest extends TestCase
         $this->assertSame('2026-12-02', $image->title_date->toDateString());
         $this->assertSame('2026-12-02', $image->expected_date->toDateString());
         $this->assertSame(hash_file('sha256', self::FIXTURE), $image->image_hash);
-        $this->assertSame($storagePath, $image->storage_path);
-        $this->assertSame(self::EXPECTED, array_map(
-            fn (array $intervals) => array_map(fn (array $i) => "{$i['from']}–{$i['to']}", $intervals),
-            $image->intervals
-        ));
+        $this->assertSame(self::STORAGE_PATH, $image->storage_path);
+        $this->assertSame(self::EXPECTED, $this->intervals($image->slots));
 
-        Storage::disk('schedule_images')->assertExists($storagePath);
-        $this->assertSame(file_get_contents(self::FIXTURE), Storage::disk('schedule_images')->get($storagePath));
+        Storage::disk('schedule_images')->assertExists(self::STORAGE_PATH);
+        $this->assertSame(file_get_contents(self::FIXTURE), Storage::disk('schedule_images')->get(self::STORAGE_PATH));
+
+        // The subscriber is told about the new schedule, the admin isn't alerted
+        $this->assertCount(1, $this->sent);
+        $this->assertSame($subscriber->chats()->first()->unique_id, $this->sent[0]['chat_id']);
+        $this->assertStringContainsString('`08:00–10:00`', $this->sent[0]['text']);
+        Bugsnag::shouldNotHaveReceived('notifyError');
     }
 
     public function testSkipsAnImageWithAKnownPath(): void
     {
-        Storage::fake('schedule_images');
         Process::fake(['*' => Process::result(self::OCR_OUTPUT)]);
         $this->fakeProvider();
+        $this->subscriber(['1-1']);
 
         $fetcher = app(ZakarpattiaScheduleFetcher::class);
         $first = $fetcher->sync($this->now())['today']['image'];
@@ -258,12 +375,12 @@ class ZakarpattiaScheduleTest extends TestCase
         $this->assertTrue($first->is($results['today']['image']));
         $this->assertSame(1, $this->imageDownloads());
         $this->assertSame(1, ScheduleImage::query()->count());
+        $this->assertCount(1, $this->sent);
         Process::assertRanTimes(fn () => true, 1);
     }
 
     public function testTrustsTheTitleDateCloseToTheExpectedOne(): void
     {
-        Storage::fake('schedule_images');
         // Yesterday's image still shown as today's
         Process::fake(['*' => Process::result('… Ha 01.12.2026p.')]);
         $this->fakeProvider();
@@ -273,11 +390,11 @@ class ZakarpattiaScheduleTest extends TestCase
         $this->assertSame('2026-12-01', $image->date->toDateString());
         $this->assertSame('2026-12-01', $image->title_date->toDateString());
         $this->assertSame('2026-12-02', $image->expected_date->toDateString());
+        $this->assertSame([], $this->adminAlerts());
     }
 
     public function testIgnoresATitleDateFarFromTheExpectedOne(): void
     {
-        Storage::fake('schedule_images');
         // A misread, e.g. "02" read as "08"
         Process::fake(['*' => Process::result('… Ha 08.12.2026p.')]);
         $this->fakeProvider();
@@ -286,11 +403,13 @@ class ZakarpattiaScheduleTest extends TestCase
 
         $this->assertSame('2026-12-02', $image->date->toDateString());
         $this->assertSame('2026-12-08', $image->title_date->toDateString());
+
+        $this->assertCount(1, $alerts = $this->adminAlerts());
+        $this->assertStringContainsString('(прочитано 08.12.2026), взято дату 02.12.2026', $alerts[0]);
     }
 
     public function testFallsBackToTheExpectedDateWhenTheTitleIsUnreadable(): void
     {
-        Storage::fake('schedule_images');
         Process::fake(['*' => Process::result('', 'tesseract: not found', 127)]);
         $this->fakeProvider();
 
@@ -298,35 +417,75 @@ class ZakarpattiaScheduleTest extends TestCase
 
         $this->assertSame('2026-12-02', $image->date->toDateString());
         $this->assertNull($image->title_date);
+
+        $this->assertCount(1, $alerts = $this->adminAlerts());
+        $this->assertStringContainsString('Не вдалося прочитати дату', $alerts[0]);
     }
 
-    public function testKeepsAnImageThatCantBeParsedAndRetriesItLater(): void
+    public function testSavesAFailedImageAlertsOnceAndRetriesItFromStorage(): void
     {
-        Storage::fake('schedule_images');
         Process::fake(['*' => Process::result(self::OCR_OUTPUT)]);
-
-        $blank = imagecreatetruecolor(2020, 530);
-        imagefill($blank, 0, 0, imagecolorallocate($blank, 255, 255, 255));
-        $this->fakeProvider($this->png($blank));
+        $this->fakeProvider($this->blank());
+        $this->subscriber(['1-1']);
 
         $fetcher = app(ZakarpattiaScheduleFetcher::class);
+        $results = $fetcher->sync($this->now());
 
-        try {
-            $fetcher->sync($this->now());
-            $this->fail('Parsing a blank image should fail.');
-        } catch (RuntimeException) {
-            //
-        }
+        $this->assertSame('failed', $results['today']['status']);
+        $this->assertSame('missing', $results['tomorrow']['status']);
 
-        Storage::disk('schedule_images')->assertExists('schedules/zakarpattia/2026/12/6b0f1224c3c23_GPV.png');
+        $image = $results['today']['image']->fresh();
+
+        $this->assertSame('failed', $image->status);
+        $this->assertNull($image->slots);
+        $this->assertNotEmpty($image->error);
+        $this->assertSame($results['today']['error'], $image->error);
+        $this->assertSame('2026-12-02', $image->date->toDateString());
+        Storage::disk('schedule_images')->assertExists(self::STORAGE_PATH);
+
+        // The admin is alerted (and Bugsnag), the subscriber isn't notified
+        $this->assertCount(1, $alerts = $this->adminAlerts());
+        $this->assertStringContainsString('Не вдалося розпізнати графік Закарпаття на 02.12.2026', $alerts[0]);
+        $this->assertStringContainsString($image->error, $alerts[0]);
+        $this->assertCount(1, $this->sent);
+        Bugsnag::shouldHaveReceived('notifyError')->once();
+
+        // The next sync parses the stored copy again, without alerting again
+        $results = $fetcher->sync($this->now()->addMinutes(30));
+
+        $this->assertSame('failed', $results['today']['status']);
+        $this->assertSame(1, $this->imageDownloads());
+        $this->assertCount(1, $this->sent);
+
+        // Once it can be parsed (e.g. the parser is fixed), the admin is told
+        // and the subscriber gets the schedule
+        Storage::disk('schedule_images')->put(self::STORAGE_PATH, file_get_contents(self::FIXTURE));
+
+        $results = $fetcher->sync($this->now()->addHour());
+
+        $this->assertSame('new', $results['today']['status']);
+        $this->assertSame('parsed', $image->fresh()->status);
+        $this->assertNull($image->fresh()->error);
+        $this->assertSame(1, ScheduleImage::query()->count());
+
+        $this->assertCount(2, $alerts = $this->adminAlerts());
+        $this->assertStringContainsString('тепер розпізнано', $alerts[1]);
+        $this->assertCount(3, $this->sent);
+        $this->assertStringContainsString('`08:00–10:00`', end($this->sent)['text']);
+    }
+
+    public function testKeepsSyncingTheOtherDayWhenOneFails(): void
+    {
+        Process::fake(['*' => Process::result(self::OCR_OUTPUT)]);
+        $this->fakeProvider(optionStatus: 500);
+
+        $results = app(ZakarpattiaScheduleFetcher::class)->sync($this->now());
+
+        $this->assertSame('failed', $results['today']['status']);
+        $this->assertNull($results['today']['image']);
+        $this->assertStringContainsString('500', $results['today']['error']);
+        $this->assertSame('missing', $results['tomorrow']['status']);
         $this->assertSame(0, ScheduleImage::query()->count());
-
-        $this->expectException(RuntimeException::class);
-
-        try {
-            $fetcher->sync($this->now()->addMinutes(30));
-        } finally {
-            $this->assertSame(2, $this->imageDownloads());
-        }
+        Bugsnag::shouldHaveReceived('notifyException')->once();
     }
 }
