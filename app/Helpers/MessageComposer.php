@@ -845,4 +845,30 @@ class MessageComposer
         ];
     }
 
+    /**
+     * Compose an announcement message about the outage schedule (written on
+     * 02.12.2026). Sending it also shows the new schedule button to users,
+     * since it comes with the updated keyboard.
+     *
+     * @param Chat $chat
+     *
+     * @return array{chat_id: int, text: string, parse_mode: string, reply_markup?: string}
+     */
+    public static function announcement02122026(Chat $chat): array
+    {
+        $message = "\n*Оновлення бота*\n\n" .
+            "*" . self::escape(self::BUTTON_SCHEDULE) . "* \- нова кнопка з прогнозованим графіком " .
+            "Закарпаттяобленерго на сьогодні та завтра для всіх черг\. " .
+            "Ваші черги позначено " . self::EMOJI_SELECTED . "\.\n\n" .
+            "Щойно з'являється графік на наступний день або змінюється поточний, " .
+            "бот надсилає години відключень *ваших черг*\.\n\n" .
+            "Щоб обрати черги, натисніть на кнопку *\"" . self::escape(self::BUTTON_GROUPS) . "\"*\.";
+
+        return [
+            'chat_id' => $chat->unique_id,
+            'text' => $message,
+            'parse_mode' => 'MarkdownV2',
+            'reply_markup' => json_encode(self::persistentKeyboard()),
+        ];
+    }
 }
