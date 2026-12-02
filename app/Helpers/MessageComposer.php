@@ -678,6 +678,7 @@ class MessageComposer
      * @param ScheduleImage|null $today The latest image for today (see `ScheduleImage::latestFor()`).
      * @param ScheduleImage|null $tomorrow The latest image for tomorrow.
      * @param Carbon|null $now
+     * @param Carbon|null $checkedAt When the schedules were last checked, shown under the title.
      *
      * @return array{chat_id: int, text: string, parse_mode: string, reply_markup: string, link_preview_options: string}
      */
@@ -686,17 +687,25 @@ class MessageComposer
         ?User $user,
         ?ScheduleImage $today,
         ?ScheduleImage $tomorrow,
-        ?Carbon $now = null
+        ?Carbon $now = null,
+        ?Carbon $checkedAt = null
     ): array {
-        $now = ($now ?? Carbon::now())->copy()->setTimezone(GroupHelper::TIMEZONE)->startOfDay();
+        $moment = ($now ?? Carbon::now())->copy()->setTimezone(GroupHelper::TIMEZONE);
+        $now = $moment->copy()->startOfDay();
         $userGroups = $user?->interested_groups ?? [];
 
         $selected = array_values(array_intersect(GroupHelper::AVAILABLE_GROUPS, $userGroups));
         $shown = empty($selected) ? GroupHelper::AVAILABLE_GROUPS : $selected;
 
         $message = empty($selected)
-            ? "*🗓 Графік відключень*\n\n"
-            : "*🗓 Графік відключень для обраних черг*\n\n";
+            ? "*🗓 Графік відключень*\n"
+            : "*🗓 Графік відключень для обраних черг*\n";
+
+        if ($checkedAt !== null) {
+            $message .= '_' . self::escape(self::checkedText($checkedAt, $moment)) . "_\n";
+        }
+
+        $message .= "\n";
 
         foreach ([[$now, $today], [$now->copy()->addDay(), $tomorrow]] as [$date, $image]) {
             if ($image === null && $date->isAfter($now)) {
@@ -743,54 +752,6 @@ class MessageComposer
     }
 
     /**
-     * Compose a notification about a new schedule for the given groups, laid
-     * out like the schedule of the selected groups (see `schedule()`), with the
-     * image previewed below. If it replaces an earlier schedule of the same
-     * day, it's an update, and the earlier schedule of the groups it changes
-     * follows.
-     *
-     * @param ScheduleImage $image
-     * @param ScheduleImage|null $previous
-     * @param string[] $groups
-     * @param Carbon|null $now
-     *
-     * @return array{text: string, parse_mode: string, reply_markup: string, link_preview_options: string}
-     */
-    public static function scheduleNotification(
-        ScheduleImage $image,
-        ?ScheduleImage $previous,
-        array $groups,
-        ?Carbon $now = null
-    ): array {
-        $now = ($now ?? Carbon::now())->copy()->setTimezone(GroupHelper::TIMEZONE)->startOfDay();
-
-        $message = ($previous
-                ? "*🗓 Оновлено графік відключень для обраних черг*\n\n"
-                : "*🗓 Графік відключень для обраних черг*\n\n")
-            . '*' . self::escape(self::scheduleDay($image->date, $now, true)) . "*\n"
-            . self::scheduleTimes($image, $groups) . "\n"
-            . self::link('Зображення', $image->source_url);
-
-        $changed = $previous
-            ? array_values(array_filter(
-                $groups,
-                fn (string $group) => ($previous->slots[$group] ?? []) !== ($image->slots[$group] ?? [])
-            ))
-            : [];
-
-        if (!empty($changed)) {
-            $message .= "\n\n_Було:_\n" . self::scheduleTimes($previous, $changed);
-        }
-
-        return [
-            'text' => $message,
-            'parse_mode' => 'MarkdownV2',
-            'reply_markup' => json_encode(self::persistentKeyboard()),
-            'link_preview_options' => json_encode(['url' => $image->source_url, 'prefer_large_media' => true]),
-        ];
-    }
-
-    /**
      * Compose a (MarkdownV2) line with a group's off intervals, e.g.
      * "✅ `1-1`  `08:00–10:00`, `17:00–19:00`".
      *
@@ -810,6 +771,35 @@ class MessageComposer
             : implode(', ', array_map(fn (array $i) => "`{$i['from']}–{$i['to']}`", $intervals));
 
         return ($mark === null ? '' : $mark . ' ') . "`{$group}`  {$text}";
+    }
+
+    /**
+     * Say (plain text) when the schedules were checked and how long ago, e.g.
+     * "Перевірено о 17:32 (12 хв тому)", with the date if it wasn't today.
+     *
+     * @param Carbon $checkedAt
+     * @param Carbon $now
+     *
+     * @return string
+     */
+    public static function checkedText(Carbon $checkedAt, Carbon $now): string
+    {
+        $checkedAt = $checkedAt->copy()->setTimezone(GroupHelper::TIMEZONE);
+        $now = $now->copy()->setTimezone(GroupHelper::TIMEZONE);
+        $minutes = max(0, (int) floor($checkedAt->diffInMinutes($now)));
+
+        $ago = match (true) {
+            $minutes < 1 => 'щойно',
+            $minutes < 60 => "{$minutes} хв тому",
+            $minutes < 24 * 60 => intdiv($minutes, 60) . ' год тому',
+            default => intdiv($minutes, 24 * 60) . ' дн тому',
+        };
+
+        $when = $checkedAt->isSameDay($now)
+            ? 'о ' . $checkedAt->format('H:i')
+            : $checkedAt->format('d.m') . ' о ' . $checkedAt->format('H:i');
+
+        return "Перевірено {$when} ({$ago})";
     }
 
     /**
@@ -1004,12 +994,10 @@ class MessageComposer
     public static function announcement02122026(Chat $chat): array
     {
         $message = "\n*Оновлення бота*\n\n" .
-            "*" . self::escape(self::BUTTON_SCHEDULE) . "* \- нова кнопка з прогнозованим графіком " .
-            "Закарпаттяобленерго на сьогодні та завтра для всіх черг\. " .
-            "Ваші черги позначено " . self::EMOJI_SELECTED . "\.\n\n" .
-            "Щойно з'являється графік на наступний день або змінюється поточний, " .
-            "бот надсилає години відключень *ваших черг*\.\n\n" .
-            "Щоб обрати черги, натисніть на кнопку *\"" . self::escape(self::BUTTON_GROUPS) . "\"*\.";
+            "*" . self::escape(self::BUTTON_SCHEDULE) . "* \- нова кнопка з графіком Закарпаттяобленерго " .
+            "на сьогодні та завтра для *ваших черг* \(або для всіх, якщо черги не обрано\)\.\n\n" .
+            "*" . self::escape(self::BUTTON_REMINDERS) . "* \- бот нагадає про вимкнення світла у ваших " .
+            "чергах\. За замовчуванням \- за 30 хвилин, можна обрати 15 хв, 30 хв або 1 год\.";
 
         return [
             'chat_id' => $chat->unique_id,

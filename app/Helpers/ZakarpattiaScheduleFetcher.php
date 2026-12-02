@@ -7,6 +7,7 @@ use Bugsnag\BugsnagLaravel\Facades\Bugsnag;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -31,6 +32,9 @@ use Throwable;
  * An image that can't be parsed is saved as `failed` (so users are told the
  * schedule couldn't be read), the admins are alerted, and the stored image is
  * parsed again on the next syncs, e.g. after the parser is fixed.
+ *
+ * The time of the last complete check is kept (see `checkedAt()`), so users
+ * can see how fresh the schedule is.
  */
 class ZakarpattiaScheduleFetcher
 {
@@ -40,6 +44,13 @@ class ZakarpattiaScheduleFetcher
      * @var string
      */
     public const PROVIDER = 'Zakarpattia';
+
+    /**
+     * Cache key of the time the schedules were last checked.
+     *
+     * @var string
+     */
+    public const CHECKED_AT_KEY = 'schedule_checked_at:' . self::PROVIDER;
 
     /**
      * Base URL of the provider's API (and of the images it links to).
@@ -126,11 +137,14 @@ class ZakarpattiaScheduleFetcher
         $now ??= Carbon::now();
         $today = $now->copy()->setTimezone(GroupHelper::TIMEZONE)->startOfDay();
         $results = [];
+        $checked = true;
 
         foreach (self::OPTIONS as $day => [$optionKey, $offset]) {
             try {
                 $results[$day] = $this->syncOption($optionKey, $today->copy()->addDays($offset), $now);
             } catch (Throwable $e) {
+                $checked = false;
+
                 Log::error('Failed to sync the schedule image', [
                     'option_key' => $optionKey,
                     'exception' => $e->getMessage(),
@@ -144,7 +158,25 @@ class ZakarpattiaScheduleFetcher
             }
         }
 
+        // Checked even if an image couldn't be parsed, but not if the provider
+        // (or the storage) couldn't be reached
+        if ($checked) {
+            Cache::forever(self::CHECKED_AT_KEY, $now->toIso8601String());
+        }
+
         return $results;
+    }
+
+    /**
+     * When the schedules were last checked completely (see `sync()`).
+     *
+     * @return Carbon|null
+     */
+    public static function checkedAt(): ?Carbon
+    {
+        $checkedAt = Cache::get(self::CHECKED_AT_KEY);
+
+        return $checkedAt ? Carbon::parse($checkedAt) : null;
     }
 
     /**
@@ -236,9 +268,7 @@ class ZakarpattiaScheduleFetcher
         $this->parse($image, $binary, $now);
         $image->saveOrFail();
 
-        if ($image->isParsed()) {
-            $this->notifier->notifyUsers($image, $now);
-        } else {
+        if (!$image->isParsed()) {
             $this->reportFailure($image);
         }
 
@@ -277,8 +307,6 @@ class ZakarpattiaScheduleFetcher
                 $image->date->format('d.m.Y'),
                 $image->source_url
             ), $image->source_url);
-
-            $this->notifier->notifyUsers($image, $now);
         } elseif ($image->error !== $previousError) {
             $this->reportFailure($image);
         }

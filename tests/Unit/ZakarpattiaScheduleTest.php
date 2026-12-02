@@ -329,7 +329,7 @@ class ZakarpattiaScheduleTest extends TestCase
     {
         Process::fake(['*' => Process::result(self::OCR_OUTPUT)]);
         $this->fakeProvider();
-        $subscriber = $this->subscriber(['1-1']);
+        $this->subscriber(['1-1']);
 
         $results = app(ZakarpattiaScheduleFetcher::class)->sync($this->now());
 
@@ -353,11 +353,12 @@ class ZakarpattiaScheduleTest extends TestCase
         Storage::disk('schedule_images')->assertExists(self::STORAGE_PATH);
         $this->assertSame(file_get_contents(self::FIXTURE), Storage::disk('schedule_images')->get(self::STORAGE_PATH));
 
-        // The subscriber is told about the new schedule, the admin isn't alerted
-        $this->assertCount(1, $this->sent);
-        $this->assertSame($subscriber->chats()->first()->unique_id, $this->sent[0]['chat_id']);
-        $this->assertStringContainsString("🪫 о `08:00`:`  1-1`\n💡 о `10:00`:`  1-1`", $this->sent[0]['text']);
+        // The subscriber isn't notified (users look the schedule up), the admin isn't alerted
+        $this->assertSame([], $this->sent);
         Bugsnag::shouldNotHaveReceived('notifyError');
+
+        // The check is recorded for users to see
+        $this->assertTrue($this->now()->eq(ZakarpattiaScheduleFetcher::checkedAt()));
     }
 
     public function testSkipsAnImageWithAKnownPath(): void
@@ -375,8 +376,11 @@ class ZakarpattiaScheduleTest extends TestCase
         $this->assertTrue($first->is($results['today']['image']));
         $this->assertSame(1, $this->imageDownloads());
         $this->assertSame(1, ScheduleImage::query()->count());
-        $this->assertCount(1, $this->sent);
+        $this->assertSame([], $this->sent);
         Process::assertRanTimes(fn () => true, 1);
+
+        // Checked again, even though nothing changed
+        $this->assertTrue($this->now()->addMinutes(30)->eq(ZakarpattiaScheduleFetcher::checkedAt()));
     }
 
     public function testTrustsTheTitleDateCloseToTheExpectedOne(): void
@@ -458,7 +462,6 @@ class ZakarpattiaScheduleTest extends TestCase
         $this->assertCount(1, $this->sent);
 
         // Once it can be parsed (e.g. the parser is fixed), the admin is told
-        // and the subscriber gets the schedule
         Storage::disk('schedule_images')->put(self::STORAGE_PATH, file_get_contents(self::FIXTURE));
 
         $results = $fetcher->sync($this->now()->addHour());
@@ -470,8 +473,8 @@ class ZakarpattiaScheduleTest extends TestCase
 
         $this->assertCount(2, $alerts = $this->adminAlerts());
         $this->assertStringContainsString('тепер розпізнано', $alerts[1]);
-        $this->assertCount(3, $this->sent);
-        $this->assertStringContainsString("🪫 о `08:00`:`  1-1`\n💡 о `10:00`:`  1-1`", end($this->sent)['text']);
+        // The subscriber still isn't notified
+        $this->assertCount(2, $this->sent);
     }
 
     public function testKeepsSyncingTheOtherDayWhenOneFails(): void
@@ -487,5 +490,8 @@ class ZakarpattiaScheduleTest extends TestCase
         $this->assertSame('missing', $results['tomorrow']['status']);
         $this->assertSame(0, ScheduleImage::query()->count());
         Bugsnag::shouldHaveReceived('notifyException')->once();
+
+        // Not a complete check, so it isn't recorded
+        $this->assertNull(ZakarpattiaScheduleFetcher::checkedAt());
     }
 }

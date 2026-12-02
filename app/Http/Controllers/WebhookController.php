@@ -9,6 +9,7 @@ use App\Helpers\BotResolver;
 use App\Helpers\GroupHelper;
 use App\Helpers\GroupTimeline;
 use App\Helpers\MessageComposer;
+use App\Helpers\ZakarpattiaScheduleFetcher;
 use App\Models\Chat;
 use App\Models\Message;
 use App\Models\ScheduleImage;
@@ -379,7 +380,8 @@ class WebhookController
             $message->chat,
             $user,
             ScheduleImage::latestFor($today),
-            ScheduleImage::latestFor($today->copy()->addDay())
+            ScheduleImage::latestFor($today->copy()->addDay()),
+            checkedAt: ZakarpattiaScheduleFetcher::checkedAt()
         ));
     }
 

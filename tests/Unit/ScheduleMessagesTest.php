@@ -192,6 +192,43 @@ class ScheduleMessagesTest extends TestCase
         $this->assertSame('💡 без відключень:`  3-1`', MessageComposer::scheduleTimes($image, ['3-1']));
     }
 
+    public function testScheduleSaysWhenItWasChecked(): void
+    {
+        $user = $this->subscriber(['1-1']);
+        $today = $this->image('2026-12-02');
+
+        // 10:00 in Kyiv, checked at 09:48
+        $text = MessageComposer::schedule(
+            $user->chats()->first(),
+            $user,
+            $today,
+            null,
+            $this->now(),
+            Carbon::parse('2026-12-02 07:48:30', 'UTC')
+        )['text'];
+
+        $this->assertStringStartsWith(
+            "*🗓 Графік відключень для обраних черг*\n_Перевірено о 09:48 \\(11 хв тому\\)_\n\n*Сьогодні",
+            $text
+        );
+
+        // Without a check, there's no such line
+        $text = MessageComposer::schedule($user->chats()->first(), $user, $today, null, $this->now())['text'];
+        $this->assertStringStartsWith("*🗓 Графік відключень для обраних черг*\n\n*Сьогодні", $text);
+    }
+
+    public function testChecksAreToldHowLongAgo(): void
+    {
+        $now = Carbon::parse('2026-12-02 10:00', 'Europe/Kyiv');
+        $at = fn (string $time) => Carbon::parse($time, 'Europe/Kyiv');
+
+        $this->assertSame('Перевірено о 09:59 (щойно)', MessageComposer::checkedText($at('2026-12-02 09:59:30'), $now));
+        $this->assertSame('Перевірено о 09:30 (30 хв тому)', MessageComposer::checkedText($at('2026-12-02 09:30'), $now));
+        $this->assertSame('Перевірено о 07:15 (2 год тому)', MessageComposer::checkedText($at('2026-12-02 07:15'), $now));
+        $this->assertSame('Перевірено 01.12 о 23:50 (10 хв тому)', MessageComposer::checkedText($at('2026-12-01 23:50'), $now->copy()->setTime(0, 0)));
+        $this->assertSame('Перевірено 29.11 о 10:00 (3 дн тому)', MessageComposer::checkedText($at('2026-11-29 10:00'), $now));
+    }
+
     public function testSchedulePreviewsTheFailedImageThenTomorrowsThenNone(): void
     {
         $user = $this->subscriber(['1-1']);
@@ -255,72 +292,6 @@ class ScheduleMessagesTest extends TestCase
         $latest = ScheduleImage::latestFor(Carbon::create(2026, 12, 3, 0, 0, 0, 'Europe/Kyiv'));
 
         $this->assertTrue($failed->is($latest));
-    }
-
-    public function testNotifiesUsersWithGroupsAboutANewSchedule(): void
-    {
-        $loud = $this->subscriber(['1-1', '3-2']);
-        $silent = $this->subscriber(['3-2', '1-1'], silently: true);
-        $this->subscriber([]);
-        $image = $this->image('2026-12-03', ['1-1' => $this->slots(['08:00', '10:00'])]);
-
-        $sent = app(ScheduleNotifier::class)->notifyUsers($image, $this->now());
-
-        $this->assertSame(2, $sent);
-        $this->assertSame([$loud->chats()->first()->unique_id, $silent->chats()->first()->unique_id], array_column($this->sent, 'chat_id'));
-        $this->assertSame([false, true], array_column($this->sent, 'disable_notification'));
-
-        $text = $this->sent[0]['text'];
-        $this->assertSame($text, $this->sent[1]['text']);
-
-        // Like the schedule of the selected groups, with the image previewed
-        $this->assertSame(
-            "*🗓 Графік відключень для обраних черг*\n\n" .
-            "*Завтра, 03\.12 \(четвер\)*\n" .
-            "🪫 о `08:00`:`  1-1`\n" .
-            "💡 о `10:00`:`  1-1`\n" .
-            "💡 без відключень:`  3-2`\n" .
-            '[Зображення](' . $image->source_url . ')',
-            $text
-        );
-        $this->assertSame(
-            ['url' => $image->source_url, 'prefer_large_media' => true],
-            json_decode($this->sent[0]['link_preview_options'], true)
-        );
-    }
-
-    public function testNotifiesAboutAnUpdatedScheduleOnlyUsersWhoseGroupsChanged(): void
-    {
-        $changed = $this->subscriber(['1-1']);
-        $this->subscriber(['2-1']);
-        $this->image('2026-12-03', ['1-1' => $this->slots(['08:00', '10:00'])], parsedAt: $this->now()->subHour());
-        $image = $this->image('2026-12-03', ['1-1' => $this->slots(['12:00', '14:00'])]);
-
-        app(ScheduleNotifier::class)->notifyUsers($image, $this->now());
-
-        $this->assertCount(1, $this->sent);
-        $this->assertSame($changed->chats()->first()->unique_id, $this->sent[0]['chat_id']);
-        $this->assertSame(
-            "*🗓 Оновлено графік відключень для обраних черг*\n\n" .
-            "*Завтра, 03\.12 \(четвер\)*\n" .
-            "🪫 о `12:00`:`  1-1`\n" .
-            "💡 о `14:00`:`  1-1`\n" .
-            '[Зображення](' . $image->source_url . ")\n\n" .
-            "_Було:_\n" .
-            "🪫 о `08:00`:`  1-1`\n" .
-            "💡 о `10:00`:`  1-1`",
-            $this->sent[0]['text']
-        );
-    }
-
-    public function testDoesNotNotifyAboutPastOrFailedSchedules(): void
-    {
-        $this->subscriber(['1-1']);
-        $notifier = app(ScheduleNotifier::class);
-
-        $this->assertSame(0, $notifier->notifyUsers($this->image('2026-12-01'), $this->now()));
-        $this->assertSame(0, $notifier->notifyUsers($this->image('2026-12-03', status: 'failed'), $this->now()));
-        $this->assertSame([], $this->sent);
     }
 
     public function testAlertsAdminsByUsernameOrChatId(): void
