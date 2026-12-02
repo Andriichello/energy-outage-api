@@ -456,7 +456,8 @@ class GroupsStatusTest extends TestCase
         $this->assertSame('✅ 2-1 🪫', $buttons['group_status:2-1']);
         $this->assertSame("{$spacer} 2-2 🪫", $buttons['group_status:2-2']);
         $this->assertSame('1-2', $buttons['group_status:1-2']);
-        $this->assertStringStartsWith('Дані взяті з графіка відключень', $message['text']);
+        $this->assertStringStartsWith("✅ \\- ваші черги\n", $message['text']);
+        $this->assertStringNotContainsString('Дані взяті', $message['text']);
         $this->assertStringContainsString(
             "*Швидкий перегляд обраних черг:*\n\n" .
             "`1-1  💡 04:00`\n" .

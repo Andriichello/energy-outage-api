@@ -457,9 +457,7 @@ class MessageComposer
             ];
         }
 
-        $message = "Дані взяті з графіка відключень, уточненого розпорядженнями на дошці оголошень " .
-            "Закарпаттяобленерго\.\n\n" .
-            self::EMOJI_SELECTED . " \- ваші черги\n" .
+        $message = self::EMOJI_SELECTED . " \- ваші черги\n" .
             self::EMOJI_OFF . " \- зараз *без світла*\n\n" .
             "Натисніть на чергу, щоб переглянути *історію та заплановані увімкнення і вимкнення*\.\n\n";
 
@@ -711,7 +709,7 @@ class MessageComposer
      * @param ScheduleImage|null $today The latest image for today (see `ScheduleImage::latestFor()`).
      * @param ScheduleImage|null $tomorrow The latest image for tomorrow.
      * @param Carbon|null $now
-     * @param Carbon|null $checkedAt When the schedules were last checked, shown under the title.
+     * @param Carbon|null $checkedAt When the schedules were last checked, shown at the bottom.
      *
      * @return array{chat_id: int, text: string, parse_mode: string, reply_markup: string, link_preview_options: string}
      */
@@ -731,14 +729,8 @@ class MessageComposer
         $shown = empty($selected) ? GroupHelper::AVAILABLE_GROUPS : $selected;
 
         $message = empty($selected)
-            ? "*🗓 Графік відключень*\n"
-            : "*🗓 Графік відключень для обраних черг*\n";
-
-        if ($checkedAt !== null) {
-            $message .= '_' . self::escape(self::checkedText($checkedAt, $moment)) . "_\n";
-        }
-
-        $message .= "\n";
+            ? "*🗓 Графік відключень*\n\n"
+            : "*🗓 Графік відключень для обраних черг*\n\n";
 
         foreach ([[$now, $today], [$now->copy()->addDay(), $tomorrow]] as [$date, $image]) {
             if ($image === null && $date->isAfter($now)) {
@@ -771,6 +763,10 @@ class MessageComposer
         if (empty($selected)) {
             $message .= "Оберіть свої черги кнопкою *\"" . self::escape(self::BUTTON_GROUPS) . "\"*, " .
                 "щоб бачити тут лише їх\.\n\n";
+        }
+
+        if ($checkedAt !== null) {
+            $message .= '_' . self::escape(self::checkedText($checkedAt, $moment)) . '_';
         }
 
         return [

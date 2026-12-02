@@ -208,14 +208,16 @@ class ScheduleMessagesTest extends TestCase
             Carbon::parse('2026-12-02 07:48:30', 'UTC')
         )['text'];
 
-        $this->assertStringStartsWith(
-            "*🗓 Графік відключень для обраних черг*\n_Перевірено о 09:48 \\(11 хв тому\\)_\n\n*Сьогодні",
+        // At the bottom, right after the image link
+        $this->assertStringEndsWith(
+            '[Зображення](' . $today->source_url . ")\n\n_Перевірено о 09:48 \\(11 хв тому\\)_",
             $text
         );
 
         // Without a check, there's no such line
         $text = MessageComposer::schedule($user->chats()->first(), $user, $today, null, $this->now())['text'];
-        $this->assertStringStartsWith("*🗓 Графік відключень для обраних черг*\n\n*Сьогодні", $text);
+        $this->assertStringNotContainsString('Перевірено', $text);
+        $this->assertStringEndsWith('[Зображення](' . $today->source_url . ')', $text);
     }
 
     public function testChecksAreToldHowLongAgo(): void
