@@ -9,7 +9,7 @@ class ScheduleController extends Controller
 {
     /**
      * Fetch new schedule images of all energy providers (meant to be called
-     * every 30-60 minutes by Cloud Scheduler, like `/updated-information/fetch`).
+     * every 5 minutes by Cloud Scheduler).
      *
      * Failures are reported to Bugsnag and the admins by the fetcher, and
      * listed in the response.
