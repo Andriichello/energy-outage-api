@@ -200,6 +200,27 @@ class GroupTimelineTest extends TestCase
         $this->assertSame([['time' => '01:00', 'off' => false, 'day' => 0]], $timeline->upcoming()['1-1']);
     }
 
+    public function test_popup_journal_pairs_outages_and_names_yesterday(): void
+    {
+        $yesterday = $this->image('2026-12-01', ['1-1' => $this->slots(['18:00', '19:00'], ['22:00', '24:00'])]);
+        $today = $this->image('2026-12-02', ['1-1' => $this->slots(['00:00', '01:00'])]);
+
+        $timeline = GroupTimeline::build(null, [$today, $yesterday], $this->kyiv('00:30'));
+
+        // Newest first, yesterday's after its weekday (2026-12-01 is a Tuesday)
+        $this->assertSame(
+            MessageComposer::EMOJI_SPACER . " Черга 1-1 🪫\n" .
+            "Без світла з 22:00\n\n" .
+            "Заплановано:\n" .
+            "💡 01:00\n\n" .
+            "Історія:\n" .
+            "(вівторок)\n" .
+            "🪫 22:00\n" .
+            "🪫 18:00 → 💡 19:00",
+            MessageComposer::groupStatusText('1-1', $timeline)
+        );
+    }
+
     public function test_upcoming_includes_tomorrow_within_a_day(): void
     {
         $today = $this->image('2026-12-02', ['1-1' => $this->slots(['20:00', '21:00'])]);

@@ -177,8 +177,7 @@ class GroupsStatusTest extends TestCase
             "💡 10:09\n\n" .
             "Історія:\n" .
             "🪫 08:00\n" .
-            "💡 06:00\n" .
-            "🪫 02:30",
+            "🪫 02:30 → 💡 06:00",
             MessageComposer::groupStatusText('3-2', $this->timeline($latest, $this->kyiv('08:10')), $user)
         );
 
@@ -358,8 +357,7 @@ class GroupsStatusTest extends TestCase
             "(середа)\n" .
             "🪫 00:00\n\n" .
             "Історія:\n" .
-            "💡 17:25\n" .
-            "🪫 13:00",
+            "🪫 13:00 → 💡 17:25",
             MessageComposer::groupStatusText('3-2', $this->timeline($latest, $this->kyiv('23:55')), $user)
         );
     }
@@ -380,10 +378,8 @@ class GroupsStatusTest extends TestCase
             "Черга 1-2\n" .
             "Світло є з 09:30\n\n" .
             "Історія:\n" .
-            "💡 09:30\n" .
-            "🪫 06:00\n" .
-            "💡 04:00\n" .
-            "🪫 00:30",
+            "🪫 06:00 → 💡 09:30\n" .
+            "🪫 00:30 → 💡 04:00",
             MessageComposer::groupStatusText('1-2', $this->timeline($latest, $this->kyiv('12:00')))
         );
 

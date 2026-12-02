@@ -530,27 +530,91 @@ class MessageComposer
         $rows = [];
         $lastDay = 0;
 
-        for ($i = 0; $i < count($switches); $i++) {
-            $pair = [$switches[$i]];
-            $day = $switches[$i]['day'] ?? 0;
-
-            if ($switches[$i]['off'] && isset($switches[$i + 1]) && !$switches[$i + 1]['off']) {
-                $pair[] = $switches[++$i];
-            }
+        foreach (self::pairSwitches($switches) as $pair) {
+            $day = $pair[0]['day'] ?? 0;
 
             if ($day > $lastDay) {
                 $rows[] = '(' . self::weekday($today->copy()->addDays($day)) . ')';
                 $lastDay = $day;
             }
 
-            $rows[] = implode(' → ', array_map(
-                fn (array $switch) => ($switch['off'] ? self::EMOJI_OFF : self::EMOJI_ON)
-                    . ($switch['time'] === null ? '' : " {$switch['time']}"),
-                $pair
-            ));
+            $rows[] = self::pairText($pair);
         }
 
         return $rows;
+    }
+
+    /**
+     * Plain text rows of the latest of the given past switches (oldest first),
+     * like `switchRows()` but newest first, with the weekday on a row of its
+     * own before the first row that starts on an earlier day (yesterday).
+     *
+     * @param list<array{time: string|null, off: bool, day?: int}> $switches
+     * @param int $size Number of rows (outages or single switches) to keep.
+     * @param Carbon|null $today Start of today in Kyiv, that the switches' `day` is relative to.
+     *
+     * @return string[]
+     */
+    public static function journalRows(array $switches, int $size, ?Carbon $today = null): array
+    {
+        $today ??= Carbon::now(GroupHelper::TIMEZONE)->startOfDay();
+        $rows = [];
+        $lastDay = 0;
+
+        foreach (array_reverse(array_slice(self::pairSwitches($switches), -$size)) as $pair) {
+            $day = $pair[0]['day'] ?? 0;
+
+            if ($day < $lastDay) {
+                $rows[] = '(' . self::weekday($today->copy()->addDays($day)) . ')';
+                $lastDay = $day;
+            }
+
+            $rows[] = self::pairText($pair);
+        }
+
+        return $size > 0 ? $rows : [];
+    }
+
+    /**
+     * Group the given switches (oldest first) into outages: turning off with
+     * the turning on right after it, other switches on their own.
+     *
+     * @param list<array{time: string|null, off: bool, day?: int}> $switches
+     *
+     * @return list<list<array{time: string|null, off: bool, day?: int}>>
+     */
+    protected static function pairSwitches(array $switches): array
+    {
+        $switches = array_values($switches);
+        $pairs = [];
+
+        for ($i = 0; $i < count($switches); $i++) {
+            $pair = [$switches[$i]];
+
+            if ($switches[$i]['off'] && isset($switches[$i + 1]) && !$switches[$i + 1]['off']) {
+                $pair[] = $switches[++$i];
+            }
+
+            $pairs[] = $pair;
+        }
+
+        return $pairs;
+    }
+
+    /**
+     * Plain text of an outage or a single switch, e.g. "🪫 08:00 → 💡 10:00".
+     *
+     * @param list<array{time: string|null, off: bool}> $pair
+     *
+     * @return string
+     */
+    protected static function pairText(array $pair): string
+    {
+        return implode(' → ', array_map(
+            fn (array $switch) => ($switch['off'] ? self::EMOJI_OFF : self::EMOJI_ON)
+                . ($switch['time'] === null ? '' : " {$switch['time']}"),
+            $pair
+        ));
     }
 
     /**
@@ -580,17 +644,6 @@ class MessageComposer
         ]);
     }
 
-    /**
-     * Plain text of a switch, e.g. "🪫 08:00".
-     *
-     * @param array{time: string, off: bool} $switch
-     *
-     * @return string
-     */
-    public static function switchText(array $switch): string
-    {
-        return ($switch['off'] ? self::EMOJI_OFF : self::EMOJI_ON) . " {$switch['time']}";
-    }
 
     /**
      * The date's weekday in Ukrainian, e.g. "четвер".
@@ -643,7 +696,7 @@ class MessageComposer
     /**
      * Compose a short (callback answer popup) text with the given group's
      * current status, all its upcoming switches (in the rows of `switchRows()`)
-     * and a journal of its latest switches. Telegram allows up to 200
+     * and a journal of its latest outages (see `journalRows()`). Telegram allows up to 200
      * characters there, so the schedule goes first: the oldest journal entries
      * are dropped until the text fits, then (on very busy days) the furthest
      * upcoming switches.
@@ -651,7 +704,7 @@ class MessageComposer
      * @param string $group
      * @param GroupTimeline|null $timeline
      * @param User|null $user
-     * @param int $journalSize
+     * @param int $journalSize Number of journal rows (outages).
      * @param int|null $upcomingSize All upcoming switches if null.
      *
      * @return string
@@ -665,10 +718,6 @@ class MessageComposer
     ): string {
         $timeline = $timeline?->hasData() ? $timeline : null;
         $today = $timeline?->today();
-
-        // A journal entry with the weekday when it isn't today's, e.g. "🪫 22:00 (вівторок)"
-        $switch = fn (array $entry) => self::switchText($entry)
-            . (($entry['day'] ?? 0) === 0 ? '' : ' (' . self::weekday($today->copy()->addDays($entry['day'])) . ')');
 
         $entries = $timeline
             ? $timeline->history()[$group] ?? null
@@ -695,11 +744,8 @@ class MessageComposer
             default => "Світло є з {$current['time']}",
         };
 
-        // Journal of the latest switches (including the current one), newest first
-        $journal = array_map(
-            $switch,
-            array_slice(array_reverse([...$entries ?? [], ...($current ? [$current] : [])]), 0, $journalSize)
-        );
+        // Journal of the latest outages (including the current one), newest first
+        $journal = self::journalRows([...$entries ?? [], ...($current ? [$current] : [])], $journalSize, $today);
 
         $compose = function () use ($header, $status, &$upcoming, &$journal): string {
             $text = $header . "\n" . $status;
@@ -728,6 +774,10 @@ class MessageComposer
                 }
             } else {
                 array_pop($journal);
+
+                if (str_starts_with(end($journal) ?: '', '(')) {
+                    array_pop($journal);
+                }
             }
 
             $text = $compose();
