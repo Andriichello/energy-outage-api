@@ -12,6 +12,7 @@
         "jfcherng/php-diff": "^6.0",
         "laravel/framework": "^12.0",
         "laravel/tinker": "^2.10.1",
+        "league/flysystem-aws-s3-v3": "^3.0",
         "symfony/css-selector": "^7.4",
         "symfony/dom-crawler": "^7.4"
     },

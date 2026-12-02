@@ -47,6 +47,29 @@ return [
             'report' => false,
         ],
 
+        // Schedule images of the providers: the bucket (GCS through its S3 API)
+        // when `SCHEDULE_IMAGES_BUCKET` is set, otherwise a local folder
+        'schedule_images' => env('SCHEDULE_IMAGES_BUCKET') ? [
+            'driver' => 's3',
+            'key' => env('SCHEDULE_IMAGES_KEY', env('AWS_ACCESS_KEY_ID')),
+            'secret' => env('SCHEDULE_IMAGES_SECRET', env('AWS_SECRET_ACCESS_KEY')),
+            'region' => env('SCHEDULE_IMAGES_REGION', 'auto'),
+            'bucket' => env('SCHEDULE_IMAGES_BUCKET'),
+            'endpoint' => env('SCHEDULE_IMAGES_ENDPOINT', 'https://storage.googleapis.com'),
+            'use_path_style_endpoint' => true,
+            'visibility' => 'private',
+            // GCS rejects the checksum headers newer AWS SDKs send by default
+            'request_checksum_calculation' => 'when_required',
+            'response_checksum_validation' => 'when_required',
+            'throw' => true,
+            'report' => false,
+        ] : [
+            'driver' => 'local',
+            'root' => storage_path('app/private/schedule-images'),
+            'throw' => true,
+            'report' => false,
+        ],
+
         's3' => [
             'driver' => 's3',
             'key' => env('AWS_ACCESS_KEY_ID'),

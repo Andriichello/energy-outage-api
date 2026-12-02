@@ -11,13 +11,14 @@ RUN apk add --no-cache \
     nginx supervisor openssl \
     bash wget git unzip curl nano dos2unix coreutils \
     php83 php83-fpm php83-cli \
-    php83-intl php83-xml php83-zip php83-curl \
+    php83-intl php83-xml php83-zip php83-curl php83-gd \
     php83-gmp php83-bcmath php83-mbstring \
     php83-mysqli php83-pdo_mysql php83-openssl php83-phar \
     php83-tokenizer php83-session php83-fileinfo \
     php83-simplexml php83-dom  php83-xmlwriter php83-iconv \
     mysql-client \
-    openssh-client python3 py3-pip
+    openssh-client python3 py3-pip \
+    tesseract-ocr tesseract-ocr-data-eng
 
 # Create php symlink for php83
 RUN ln -s /usr/bin/php83 /usr/bin/php
