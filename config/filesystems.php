@@ -50,7 +50,8 @@ return [
         // Schedule images of the providers: the bucket (GCS through its S3 API)
         // when `SCHEDULE_IMAGES_BUCKET` is set, otherwise a local folder
         'schedule_images' => env('SCHEDULE_IMAGES_BUCKET') ? [
-            'driver' => 's3',
+            // The s3 driver minus ACLs (see `AppServiceProvider::registerGcsDisk`)
+            'driver' => 'gcs',
             'key' => env('SCHEDULE_IMAGES_KEY', env('AWS_ACCESS_KEY_ID')),
             'secret' => env('SCHEDULE_IMAGES_SECRET', env('AWS_SECRET_ACCESS_KEY')),
             'region' => env('SCHEDULE_IMAGES_REGION', 'auto'),
