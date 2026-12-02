@@ -168,97 +168,6 @@ class GroupHelper
     }
 
     /**
-     * Resolve the on/off history of every group by replaying the board's
-     * directives (in chronological order, see `directives()`) up to the
-     * current local time. `day` is the index of the board's day the switch
-     * happened on (1 for directives past midnight, see `directives()`).
-     *
-     * Repeated directives that don't change a group's state (e.g. "turn off"
-     * for a group that is already off) are skipped, so every entry is a switch.
-     *
-     * @param array $paragraphs
-     * @param Carbon|null $now
-     *
-     * @return array<string, list<array{time: string, off: bool, day: int}>>
-     */
-    public static function history(array $paragraphs, ?Carbon $now = null): array
-    {
-        return self::replay($paragraphs, $now)['past'];
-    }
-
-    /**
-     * Resolve the upcoming switches of every group: the board's directives
-     * scheduled after the current local time (soonest first).
-     *
-     * Like in `history()`, directives that don't change a group's state are
-     * skipped, taking the group's current state into account (e.g. "turn off"
-     * at 22:15 for a group that is already off isn't an upcoming switch).
-     *
-     * @param array $paragraphs
-     * @param Carbon|null $now
-     *
-     * @return array<string, list<array{time: string, off: bool, day: int}>>
-     */
-    public static function upcoming(array $paragraphs, ?Carbon $now = null): array
-    {
-        return self::replay($paragraphs, $now)['upcoming'];
-    }
-
-    /**
-     * Replay all the board's directives in chronological order and split each
-     * group's switches into past ones (up to the current local time) and
-     * upcoming ones (after it).
-     *
-     * @param array $paragraphs
-     * @param Carbon|null $now
-     *
-     * @return array{
-     *     past: array<string, list<array{time: string, off: bool, day: int}>>,
-     *     upcoming: array<string, list<array{time: string, off: bool, day: int}>>
-     * }
-     */
-    protected static function replay(array $paragraphs, ?Carbon $now = null): array
-    {
-        $past = array_fill_keys(self::AVAILABLE_GROUPS, []);
-        $upcoming = array_fill_keys(self::AVAILABLE_GROUPS, []);
-        $states = [];
-
-        $directives = self::directives($paragraphs);
-
-        if (empty($directives)) {
-            return ['past' => $past, 'upcoming' => $upcoming];
-        }
-
-        $local = ($now ?? Carbon::now())->copy()->setTimezone(self::TIMEZONE);
-        $nowAt = $local->hour * 60 + $local->minute;
-
-        // If the board runs past midnight and the current time is earlier than
-        // its first directive, then it's already the board's next day
-        if (end($directives)['day'] > 0 && $nowAt < $directives[0]['at']) {
-            $nowAt += self::MINUTES_IN_DAY;
-        }
-
-        foreach ($directives as $directive) {
-            foreach ($directive['groups'] as $group) {
-                if (($states[$group] ?? null) === $directive['off']) {
-                    continue;
-                }
-
-                $states[$group] = $directive['off'];
-                $entry = ['time' => $directive['time'], 'off' => $directive['off'], 'day' => $directive['day']];
-
-                if ($directive['at'] > $nowAt) {
-                    $upcoming[$group][] = $entry;
-                } else {
-                    $past[$group][] = $entry;
-                }
-            }
-        }
-
-        return ['past' => $past, 'upcoming' => $upcoming];
-    }
-
-    /**
      * Parse the board's directives and put them in chronological order.
      *
      * Directive times have no date, so the day is inferred from the board's
@@ -300,27 +209,6 @@ class GroupHelper
         usort($directives, fn (array $a, array $b) => $a['at'] <=> $b['at']);
 
         return $directives;
-    }
-
-    /**
-     * Resolve the current on/off state of every group (see `history()`).
-     *
-     * Groups that no past directive mentions are considered to be on.
-     *
-     * @param array $paragraphs
-     * @param Carbon|null $now
-     *
-     * @return array<string, array{off: bool, since: string|null, day: int|null}>
-     */
-    public static function currentStatuses(array $paragraphs, ?Carbon $now = null): array
-    {
-        return array_map(function (array $entries) {
-            $last = end($entries);
-
-            return $last === false
-                ? ['off' => false, 'since' => null, 'day' => null]
-                : ['off' => $last['off'], 'since' => $last['time'], 'day' => $last['day']];
-        }, self::history($paragraphs, $now));
     }
 
     /**

@@ -323,23 +323,19 @@ class MessageComposer
     }
 
     /**
-     * Compose a message with the current on/off state of all groups, with the
-     * user's groups marked on the left and groups without power on the right.
+     * Compose a message with the current on/off state of all groups (the
+     * schedule updated with the board's directives, see `GroupTimeline`), with
+     * the user's groups marked on the left and groups without power on the right.
      *
      * @param Chat $chat
      * @param User|null $user
-     * @param UpdatedInformation|null $latest
-     * @param Carbon|null $now
+     * @param GroupTimeline $timeline
      *
      * @return array{chat_id: int, text: string, parse_mode: string, reply_markup?: string}
      */
-    public static function groupsStatus(
-        Chat $chat,
-        ?User $user,
-        ?UpdatedInformation $latest,
-        ?Carbon $now = null
-    ): array {
-        if ($latest === null) {
+    public static function groupsStatus(Chat $chat, ?User $user, GroupTimeline $timeline): array
+    {
+        if (!$timeline->hasData()) {
             return [
                 'chat_id' => $chat->unique_id,
                 'text' => 'Поки що немає даних про стан черг\.',
@@ -348,9 +344,8 @@ class MessageComposer
             ];
         }
 
-        $now ??= Carbon::now();
         $userGroups = $user?->interested_groups ?? [];
-        $statuses = GroupHelper::currentStatuses($latest->paragraphs, $now);
+        $statuses = $timeline->currentStatuses();
         $buttons = [];
 
         foreach ($statuses as $group => $status) {
@@ -364,7 +359,8 @@ class MessageComposer
             ];
         }
 
-        $message = "Дані взяті з розпоряджень на дошці оголошень Закарпаттяобленерго\.\n\n" .
+        $message = "Дані взяті з графіка відключень, уточненого розпорядженнями на дошці оголошень " .
+            "Закарпаттяобленерго\.\n\n" .
             self::EMOJI_SELECTED . " \- ваші черги\n" .
             self::EMOJI_OFF . " \- зараз *без світла*\n\n" .
             "Натисніть на чергу, щоб переглянути *історію та заплановані увімкнення і вимкнення*\.\n\n";
@@ -378,10 +374,7 @@ class MessageComposer
         } else {
             $message .= "*Швидкий перегляд обраних черг:*\n\n" . self::statusTimes($selected);
 
-            $upcoming = array_intersect_key(
-                GroupHelper::upcoming($latest->paragraphs, $now),
-                array_flip($userGroups)
-            );
+            $upcoming = array_intersect_key($timeline->upcoming(), array_flip($userGroups));
 
             if (!empty(array_filter($upcoming))) {
                 $message .= "\n\n*Заплановано:*\n\n" . self::upcomingTimes($upcoming);
@@ -488,9 +481,8 @@ class MessageComposer
      * longer list first) until the text fits.
      *
      * @param string $group
-     * @param UpdatedInformation|null $latest
+     * @param GroupTimeline|null $timeline
      * @param User|null $user
-     * @param Carbon|null $now
      * @param int $journalSize
      * @param int $upcomingSize
      *
@@ -498,22 +490,23 @@ class MessageComposer
      */
     public static function groupStatusText(
         string $group,
-        ?UpdatedInformation $latest,
+        ?GroupTimeline $timeline,
         ?User $user = null,
-        ?Carbon $now = null,
         int $journalSize = 4,
         int $upcomingSize = 3
     ): string {
-        $entries = $latest
-            ? GroupHelper::history($latest->paragraphs, $now)[$group] ?? null
+        $timeline = $timeline?->hasData() ? $timeline : null;
+
+        $entries = $timeline
+            ? $timeline->history()[$group] ?? null
             : null;
 
-        $upcoming = $latest
+        $upcoming = $timeline
             ? array_map(
                 fn (array $entry) => $entry['off']
                     ? self::EMOJI_OFF . " {$entry['time']} — вимкнуть"
                     : self::EMOJI_ON . " {$entry['time']} — увімкнуть",
-                array_slice(GroupHelper::upcoming($latest->paragraphs, $now)[$group] ?? [], 0, $upcomingSize)
+                array_slice($timeline->upcoming()[$group] ?? [], 0, $upcomingSize)
             )
             : [];
 

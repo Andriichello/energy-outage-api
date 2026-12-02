@@ -158,6 +158,27 @@ class ScheduleImage extends Model
     }
 
     /**
+     * Returns the latest parsed image of the provider for the given date: the
+     * latest schedule known for it, even if the provider's newer image
+     * couldn't be parsed.
+     *
+     * @param Carbon $date
+     * @param string $provider
+     *
+     * @return ScheduleImage|null
+     */
+    public static function latestParsedFor(Carbon $date, string $provider = 'Zakarpattia'): ?ScheduleImage
+    {
+        return ScheduleImage::query()
+            ->where('provider', $provider)
+            ->whereDate('date', $date->toDateString())
+            ->where('status', self::STATUS_PARSED)
+            ->orderByDesc('fetched_at')
+            ->orderByDesc('id')
+            ->first();
+    }
+
+    /**
      * Create a new Eloquent query builder for the model.
      *
      * @param DatabaseBuilder $query

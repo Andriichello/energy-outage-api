@@ -7,6 +7,7 @@ use App\Helpers\BotHelper;
 use App\Helpers\BotRecorder;
 use App\Helpers\BotResolver;
 use App\Helpers\GroupHelper;
+use App\Helpers\GroupTimeline;
 use App\Helpers\MessageComposer;
 use App\Models\Chat;
 use App\Models\Message;
@@ -178,7 +179,7 @@ class WebhookController
             $this->api()->answerCallbackQuery([
                 'callback_query_id' => $query->getId(),
                 'text' => in_array($groupName, GroupHelper::AVAILABLE_GROUPS)
-                    ? MessageComposer::groupStatusText($groupName, $this->latest(), $user)
+                    ? MessageComposer::groupStatusText($groupName, GroupTimeline::current(), $user)
                     : 'Такої черги немає',
                 // Show a popup with an OK button instead of a barely visible toast
                 'show_alert' => true,
@@ -303,7 +304,7 @@ class WebhookController
                     ->where('unique_id', $message->chat->user_id)
                     ->first();
 
-                $this->send(MessageComposer::groupsStatus($message->chat, $user, $this->latest()));
+                $this->send(MessageComposer::groupsStatus($message->chat, $user, GroupTimeline::current()));
             }
 
             if ($message->text === MessageComposer::BUTTON_SCHEDULE) {

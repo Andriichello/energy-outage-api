@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use App\Helpers\GroupHelper;
+use App\Helpers\GroupTimeline;
 use App\Helpers\MessageComposer;
 use App\Models\Chat;
 use App\Models\UpdatedInformation;
@@ -42,6 +43,20 @@ class GroupsStatusTest extends TestCase
         return Carbon::parse("2026-01-20 {$time}", GroupHelper::TIMEZONE);
     }
 
+    /**
+     * Build the timeline from the given board (paragraphs, or a board whose
+     * content to use) fetched at the given time, without a schedule.
+     */
+    protected function timeline(array|UpdatedInformation $board, Carbon $now): GroupTimeline
+    {
+        $content = is_array($board) ? implode("\n\n", $board) : $board->content;
+
+        // Stored in UTC, like the fetcher does (Eloquent ignores the timezone)
+        $info = UpdatedInformation::make('Zakarpattia', 'https://example.com', $content, $now->copy()->utc());
+
+        return GroupTimeline::build($info, [], $now);
+    }
+
     protected function offGroups(array $statuses): array
     {
         return array_keys(array_filter($statuses, fn (array $status) => $status['off']));
@@ -67,29 +82,29 @@ class GroupsStatusTest extends TestCase
 
     public function test_all_groups_are_on_before_the_first_directive(): void
     {
-        $this->assertSame([], $this->offGroups(GroupHelper::currentStatuses(self::BOARD, $this->kyiv('00:10'))));
+        $this->assertSame([], $this->offGroups($this->timeline(self::BOARD, $this->kyiv('00:10'))->currentStatuses()));
     }
 
     public function test_directives_are_replayed_up_to_now(): void
     {
         $this->assertSame(
             ['1-2', '3-1', '4-2', '5-2'],
-            $this->offGroups(GroupHelper::currentStatuses(self::BOARD, $this->kyiv('00:30')))
+            $this->offGroups($this->timeline(self::BOARD, $this->kyiv('00:30'))->currentStatuses())
         );
 
-        $statuses = GroupHelper::currentStatuses(self::BOARD, $this->kyiv('05:15'));
+        $statuses = $this->timeline(self::BOARD, $this->kyiv('05:15'))->currentStatuses();
         $this->assertSame(['2-1', '2-2', '3-2', '4-1', '5-1', '6-1', '6-2'], $this->offGroups($statuses));
         $this->assertSame(['off' => true, 'since' => '04:00', 'day' => 0], $statuses['2-1']);
         $this->assertSame(['off' => false, 'since' => '04:00', 'day' => 0], $statuses['1-1']);
 
         $this->assertSame(
             ['2-1', '2-2', '3-2', '4-1', '4-2', '5-2', '6-1', '6-2'],
-            $this->offGroups(GroupHelper::currentStatuses(self::BOARD, $this->kyiv('10:05')))
+            $this->offGroups($this->timeline(self::BOARD, $this->kyiv('10:05'))->currentStatuses())
         );
 
         $this->assertSame(
             [],
-            $this->offGroups(GroupHelper::currentStatuses(self::BOARD, $this->kyiv('12:00')))
+            $this->offGroups($this->timeline(self::BOARD, $this->kyiv('12:00'))->currentStatuses())
         );
     }
 
@@ -98,7 +113,7 @@ class GroupsStatusTest extends TestCase
         // 02:30 UTC is 04:30 in Kyiv (winter time)
         $utc = Carbon::parse('2026-01-20 02:30', 'UTC');
 
-        $this->assertTrue(GroupHelper::currentStatuses(self::BOARD, $utc)['2-1']['off']);
+        $this->assertTrue($this->timeline(self::BOARD, $utc)->currentStatuses()['2-1']['off']);
     }
 
     public function test_history_skips_directives_that_do_not_change_the_state(): void
@@ -110,7 +125,7 @@ class GroupsStatusTest extends TestCase
             'В 23:00 відключаємо приєднання по ГПВ 1-1 чергу',
         ];
 
-        $history = GroupHelper::history($board, $this->kyiv('12:00'));
+        $history = $this->timeline($board, $this->kyiv('12:00'))->history();
 
         $this->assertSame([['time' => '08:00', 'off' => true, 'day' => 0], ['time' => '10:00', 'off' => false, 'day' => 0]], $history['1-1']);
         $this->assertSame([['time' => '09:00', 'off' => true, 'day' => 0]], $history['2-1']);
@@ -119,7 +134,7 @@ class GroupsStatusTest extends TestCase
 
     public function test_upcoming_lists_switches_after_now(): void
     {
-        $upcoming = GroupHelper::upcoming(self::BOARD, $this->kyiv('08:10'));
+        $upcoming = $this->timeline(self::BOARD, $this->kyiv('08:10'))->upcoming();
 
         $this->assertSame([['time' => '09:30', 'off' => false, 'day' => 0]], $upcoming['1-1']);
         $this->assertSame(
@@ -130,7 +145,7 @@ class GroupsStatusTest extends TestCase
         $this->assertSame([], $upcoming['5-1']);
 
         // Nothing is upcoming once the last directive has passed
-        $this->assertSame([], array_filter(GroupHelper::upcoming(self::BOARD, $this->kyiv('12:00'))));
+        $this->assertSame([], array_filter($this->timeline(self::BOARD, $this->kyiv('12:00'))->upcoming()));
     }
 
     public function test_upcoming_skips_directives_that_do_not_change_the_current_state(): void
@@ -141,12 +156,12 @@ class GroupsStatusTest extends TestCase
             'В 23:00 включаємо приєднання по ГПВ 3-1 чергу',
         ];
 
-        $upcoming = GroupHelper::upcoming($board, $this->kyiv('22:00'));
+        $upcoming = $this->timeline($board, $this->kyiv('22:00'))->upcoming();
 
         // 3-1 is already off since 21:00, so the 22:15 directive isn't a switch for it
         $this->assertSame([['time' => '23:00', 'off' => false, 'day' => 0]], $upcoming['3-1']);
         $this->assertSame([['time' => '22:15', 'off' => true, 'day' => 0]], $upcoming['3-2']);
-        $this->assertSame([['time' => '21:00', 'off' => true, 'day' => 0]], GroupHelper::history($board, $this->kyiv('22:00'))['3-1']);
+        $this->assertSame([['time' => '21:00', 'off' => true, 'day' => 0]], $this->timeline($board, $this->kyiv('22:00'))->history()['3-1']);
     }
 
     public function test_group_status_text_shows_upcoming_switches(): void
@@ -164,7 +179,7 @@ class GroupsStatusTest extends TestCase
             "🪫 08:00 — вимкнули\n" .
             "💡 06:00 — увімкнули\n" .
             "🪫 02:30 — вимкнули",
-            MessageComposer::groupStatusText('3-2', $latest, $user, $this->kyiv('08:10'))
+            MessageComposer::groupStatusText('3-2', $this->timeline($latest, $this->kyiv('08:10')), $user)
         );
 
         // Before any directive there is no journal, only the upcoming switches
@@ -175,7 +190,7 @@ class GroupsStatusTest extends TestCase
             "🪫 00:30 — вимкнуть\n" .
             "💡 04:00 — увімкнуть\n" .
             "🪫 06:00 — вимкнуть",
-            MessageComposer::groupStatusText('1-2', $latest, now: $this->kyiv('00:10'))
+            MessageComposer::groupStatusText('1-2', $this->timeline($latest, $this->kyiv('00:10')))
         );
     }
 
@@ -189,7 +204,7 @@ class GroupsStatusTest extends TestCase
         }
         $latest = UpdatedInformation::make('Zakarpattia', 'https://example.com', implode("\n\n", $board));
 
-        $text = MessageComposer::groupStatusText('1-1', $latest, now: $this->kyiv('12:10'), journalSize: 20, upcomingSize: 20);
+        $text = MessageComposer::groupStatusText('1-1', $this->timeline($latest, $this->kyiv('12:10')), journalSize: 20, upcomingSize: 20);
         $length = intdiv(strlen(mb_convert_encoding($text, 'UTF-16LE', 'UTF-8')), 2);
 
         $this->assertLessThanOrEqual(MessageComposer::POPUP_LIMIT, $length);
@@ -207,7 +222,7 @@ class GroupsStatusTest extends TestCase
         $user->interested_groups = ['1-1', '2-1', '3-2', '5-1'];
         $latest = UpdatedInformation::make('Zakarpattia', 'https://example.com', implode("\n\n", self::BOARD));
 
-        $message = MessageComposer::groupsStatus($chat, $user, $latest, $this->kyiv('08:10'));
+        $message = MessageComposer::groupsStatus($chat, $user, $this->timeline($latest, $this->kyiv('08:10')));
 
         $this->assertStringEndsWith(
             "*Швидкий перегляд обраних черг:*\n\n" .
@@ -223,7 +238,7 @@ class GroupsStatusTest extends TestCase
         );
 
         // No planned section once nothing is upcoming for the selected groups
-        $message = MessageComposer::groupsStatus($chat, $user, $latest, $this->kyiv('12:00'));
+        $message = MessageComposer::groupsStatus($chat, $user, $this->timeline($latest, $this->kyiv('12:00')));
         $this->assertStringNotContainsString('Заплановано', $message['text']);
     }
 
@@ -291,8 +306,8 @@ class GroupsStatusTest extends TestCase
         // 21:55 UTC is 23:55 in Kyiv (winter time)
         $now = Carbon::parse('2026-11-20 21:55', 'UTC');
 
-        $upcoming = GroupHelper::upcoming(self::BOARD_PAST_MIDNIGHT, $now);
-        $statuses = GroupHelper::currentStatuses(self::BOARD_PAST_MIDNIGHT, $now);
+        $upcoming = $this->timeline(self::BOARD_PAST_MIDNIGHT, $now)->upcoming();
+        $statuses = $this->timeline(self::BOARD_PAST_MIDNIGHT, $now)->currentStatuses();
 
         $this->assertSame([['time' => '00:00', 'off' => true, 'day' => 1]], $upcoming['3-2']);
         $this->assertSame([['time' => '00:00', 'off' => false, 'day' => 1]], $upcoming['5-1']);
@@ -304,21 +319,21 @@ class GroupsStatusTest extends TestCase
 
     public function test_now_past_midnight_is_on_the_boards_next_day(): void
     {
-        // The board isn't reset yet at 00:02 (Kyiv)
+        // The board isn't reset yet at 00:02 (Kyiv), so it's yesterday's
         $now = $this->kyiv('00:02')->addDay();
 
-        $statuses = GroupHelper::currentStatuses(self::BOARD_PAST_MIDNIGHT, $now);
+        $statuses = $this->timeline(self::BOARD_PAST_MIDNIGHT, $now)->currentStatuses();
 
-        $this->assertSame([], array_filter(GroupHelper::upcoming(self::BOARD_PAST_MIDNIGHT, $now)));
-        $this->assertSame(['off' => true, 'since' => '00:00', 'day' => 1], $statuses['3-2']);
-        $this->assertSame(['off' => false, 'since' => '00:00', 'day' => 1], $statuses['5-1']);
+        $this->assertSame([], array_filter($this->timeline(self::BOARD_PAST_MIDNIGHT, $now)->upcoming()));
+        $this->assertSame(['off' => true, 'since' => '00:00', 'day' => 0], $statuses['3-2']);
+        $this->assertSame(['off' => false, 'since' => '00:00', 'day' => 0], $statuses['5-1']);
         // Switches from the previous evening are still in the past
-        $this->assertSame(['off' => true, 'since' => '23:30', 'day' => 0], $statuses['3-1']);
+        $this->assertSame(['off' => true, 'since' => '23:30', 'day' => -1], $statuses['3-1']);
     }
 
     public function test_status_times_put_switches_past_midnight_first(): void
     {
-        $statuses = GroupHelper::currentStatuses(self::BOARD_PAST_MIDNIGHT, $this->kyiv('00:02')->addDay());
+        $statuses = $this->timeline(self::BOARD_PAST_MIDNIGHT, $this->kyiv('00:02')->addDay())->currentStatuses();
 
         $this->assertSame(
             "🪫 з `00:00`:`  3-2  4-1`\n" .
@@ -340,7 +355,7 @@ class GroupsStatusTest extends TestCase
         $user->interested_groups = ['3-2', '5-1', '6-1'];
         $latest = UpdatedInformation::make('Zakarpattia', 'https://example.com', implode("\n\n", self::BOARD_PAST_MIDNIGHT));
 
-        $message = MessageComposer::groupsStatus($chat, $user, $latest, $this->kyiv('23:55'));
+        $message = MessageComposer::groupsStatus($chat, $user, $this->timeline($latest, $this->kyiv('23:55')));
 
         $this->assertStringEndsWith(
             "🪫 з `22:00`:`  6-1`\n" .
@@ -361,15 +376,15 @@ class GroupsStatusTest extends TestCase
             "Історія:\n" .
             "💡 17:25 — увімкнули\n" .
             "🪫 13:00 — вимкнули",
-            MessageComposer::groupStatusText('3-2', $latest, $user, $this->kyiv('23:55'))
+            MessageComposer::groupStatusText('3-2', $this->timeline($latest, $this->kyiv('23:55')), $user)
         );
     }
 
     public function test_board_without_directives_has_no_switches(): void
     {
         // The board is emptied right after midnight
-        $this->assertSame([], array_filter(GroupHelper::history([''], $this->kyiv('00:05'))));
-        $this->assertSame([], array_filter(GroupHelper::upcoming([''], $this->kyiv('00:05'))));
+        $this->assertSame([], array_filter($this->timeline([''], $this->kyiv('00:05'))->history()));
+        $this->assertSame([], array_filter($this->timeline([''], $this->kyiv('00:05'))->upcoming()));
     }
 
     public function test_group_status_text_shows_header_status_and_journal(): void
@@ -384,7 +399,7 @@ class GroupsStatusTest extends TestCase
             "🪫 06:00 — вимкнули\n" .
             "💡 04:00 — увімкнули\n" .
             "🪫 00:30 — вимкнули",
-            MessageComposer::groupStatusText('1-2', $latest, now: $this->kyiv('12:00'))
+            MessageComposer::groupStatusText('1-2', $this->timeline($latest, $this->kyiv('12:00')))
         );
 
         // 2-1 was turned off at 04:00 and again at 07:30, the repeat is skipped
@@ -399,14 +414,14 @@ class GroupsStatusTest extends TestCase
             "Історія:\n" .
             "🪫 04:00 — вимкнули\n" .
             "💡 02:30 — увімкнули",
-            MessageComposer::groupStatusText('2-1', $latest, $user, $this->kyiv('08:00'))
+            MessageComposer::groupStatusText('2-1', $this->timeline($latest, $this->kyiv('08:00')), $user)
         );
 
         $this->assertSame(
             "{$spacer} Черга 3-2 🪫\nБез світла з 02:30\n\n" .
             "Заплановано:\n💡 06:00 — увімкнуть\n🪫 08:00 — вимкнуть\n💡 10:09 — увімкнуть\n\n" .
             "Історія:\n🪫 02:30 — вимкнули",
-            MessageComposer::groupStatusText('3-2', $latest, now: $this->kyiv('03:00'))
+            MessageComposer::groupStatusText('3-2', $this->timeline($latest, $this->kyiv('03:00')))
         );
     }
 
@@ -419,7 +434,7 @@ class GroupsStatusTest extends TestCase
 
         $this->assertSame(
             "✅ Черга 1-1 {$spacer}\nСвітло є",
-            MessageComposer::groupStatusText('1-1', $latest, $user, $this->kyiv('01:00'), upcomingSize: 0)
+            MessageComposer::groupStatusText('1-1', $this->timeline($latest, $this->kyiv('01:00')), $user, upcomingSize: 0)
         );
         $this->assertSame("Черга 1-1\nНемає даних", MessageComposer::groupStatusText('1-1', null));
     }
@@ -442,7 +457,7 @@ class GroupsStatusTest extends TestCase
         $user->interested_groups = ['1-1', '2-1'];
         $latest = UpdatedInformation::make('Zakarpattia', 'https://example.com', implode("\n\n", self::BOARD));
 
-        $message = MessageComposer::groupsStatus($chat, $user, $latest, $this->kyiv('05:15'));
+        $message = MessageComposer::groupsStatus($chat, $user, $this->timeline($latest, $this->kyiv('05:15')));
         $rows = json_decode($message['reply_markup'], true)['inline_keyboard'];
         $buttons = array_column(array_merge(...$rows), 'text', 'callback_data');
         $spacer = MessageComposer::EMOJI_SPACER;
@@ -452,7 +467,7 @@ class GroupsStatusTest extends TestCase
         $this->assertSame('✅ 2-1 🪫', $buttons['group_status:2-1']);
         $this->assertSame("{$spacer} 2-2 🪫", $buttons['group_status:2-2']);
         $this->assertSame('1-2', $buttons['group_status:1-2']);
-        $this->assertStringStartsWith('Дані взяті з розпоряджень', $message['text']);
+        $this->assertStringStartsWith('Дані взяті з графіка відключень', $message['text']);
         $this->assertStringContainsString(
             "*Швидкий перегляд обраних черг:*\n\n" .
             "🪫 з `04:00`:`  2-1`\n" .
@@ -469,7 +484,7 @@ class GroupsStatusTest extends TestCase
         $chat->unique_id = 42;
         $latest = UpdatedInformation::make('Zakarpattia', 'https://example.com', implode("\n\n", self::BOARD));
 
-        $message = MessageComposer::groupsStatus($chat, new User(), $latest, $this->kyiv('05:15'));
+        $message = MessageComposer::groupsStatus($chat, new User(), $this->timeline($latest, $this->kyiv('05:15')));
 
         $this->assertStringNotContainsString('Швидкий перегляд', $message['text']);
         $this->assertStringEndsWith('щоб бачити тут їхній стан\\.', $message['text']);
@@ -477,7 +492,7 @@ class GroupsStatusTest extends TestCase
 
     public function test_status_times_groups_by_state_and_time(): void
     {
-        $statuses = GroupHelper::currentStatuses(self::BOARD, $this->kyiv('08:10'));
+        $statuses = $this->timeline(self::BOARD, $this->kyiv('08:10'))->currentStatuses();
 
         $this->assertSame(
             "🪫 з `08:00`:`  3-2`\n" .
@@ -493,7 +508,7 @@ class GroupsStatusTest extends TestCase
         // Groups that no directive mentioned yet are listed without a time
         $this->assertSame(
             "💡:`  1-1  1-2  2-1  2-2  3-1  3-2  4-1  4-2  5-1  5-2  6-1  6-2`",
-            MessageComposer::statusTimes(GroupHelper::currentStatuses(self::BOARD, $this->kyiv('00:10')))
+            MessageComposer::statusTimes($this->timeline(self::BOARD, $this->kyiv('00:10'))->currentStatuses())
         );
     }
 
