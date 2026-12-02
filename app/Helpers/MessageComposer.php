@@ -482,11 +482,12 @@ class MessageComposer
     /**
      * Compose (MarkdownV2) lines with each group's current status (the state
      * and the time it switched to it) and its upcoming switches below it,
-     * tomorrow's with the weekday, e.g.
+     * an outage's turning off and on on the same row (see `switchRows()`), e.g.
      *
-     *     1-1  🪫 08:00
-     *          💡 21:00
-     *          🪫 06:00 (четвер)
+     *     1-1  🪫 08:00 → 💡 10:00
+     *          🪫 19:00 → 💡 21:00
+     *          (четвер)
+     *          🪫 06:00 → 💡 08:00
      *
      * @param array<string, array{off: bool, since: string|null, day?: int|null}> $statuses
      * @param array<string, list<array{time: string, off: bool, day?: int}>> $upcoming
@@ -496,28 +497,60 @@ class MessageComposer
      */
     public static function statusLines(array $statuses, array $upcoming, ?Carbon $today = null): string
     {
-        $today ??= Carbon::now(GroupHelper::TIMEZONE)->startOfDay();
         $lines = [];
 
         foreach ($statuses as $group => $status) {
-            $rows = [];
+            // The current status is the first switch, without a weekday (it's in the past)
+            $rows = self::switchRows([
+                ['time' => $status['since'], 'off' => $status['off'], 'day' => 0],
+                ...$upcoming[$group] ?? [],
+            ], $today);
 
-            foreach ($upcoming[$group] ?? [] as $switch) {
-                $day = $switch['day'] ?? 0;
-
-                $rows[] = self::switchText($switch)
-                    . ($day >= 1 ? ' (' . self::weekday($today->copy()->addDays($day)) . ')' : '');
-            }
-
-            $lines[] = self::alignedLines(
-                $group,
-                ($status['off'] ? self::EMOJI_OFF : self::EMOJI_ON) . ($status['since'] === null ? '' : " {$status['since']}"),
-                $rows
-            );
+            $lines[] = self::alignedLines($group, array_shift($rows), $rows);
         }
 
         // An empty line between the groups
         return implode("\n\n", $lines);
+    }
+
+    /**
+     * Plain text rows of the given switches, an outage's turning off and on
+     * on the same row, e.g. "🪫 08:00 → 💡 10:00" or "💡 21:00", and the
+     * weekday on a row of its own before the first row that starts on a later
+     * day (tomorrow), e.g. "(четвер)".
+     *
+     * @param list<array{time: string|null, off: bool, day?: int}> $switches
+     * @param Carbon|null $today Start of today in Kyiv, that the switches' `day` is relative to.
+     *
+     * @return string[]
+     */
+    public static function switchRows(array $switches, ?Carbon $today = null): array
+    {
+        $today ??= Carbon::now(GroupHelper::TIMEZONE)->startOfDay();
+        $rows = [];
+        $lastDay = 0;
+
+        for ($i = 0; $i < count($switches); $i++) {
+            $pair = [$switches[$i]];
+            $day = $switches[$i]['day'] ?? 0;
+
+            if ($switches[$i]['off'] && isset($switches[$i + 1]) && !$switches[$i + 1]['off']) {
+                $pair[] = $switches[++$i];
+            }
+
+            if ($day > $lastDay) {
+                $rows[] = '(' . self::weekday($today->copy()->addDays($day)) . ')';
+                $lastDay = $day;
+            }
+
+            $rows[] = implode(' → ', array_map(
+                fn (array $switch) => ($switch['off'] ? self::EMOJI_OFF : self::EMOJI_ON)
+                    . ($switch['time'] === null ? '' : " {$switch['time']}"),
+                $pair
+            ));
+        }
+
+        return $rows;
     }
 
     /**
@@ -609,7 +642,7 @@ class MessageComposer
 
     /**
      * Compose a short (callback answer popup) text with the given group's
-     * current status, all its upcoming switches (tomorrow's with the weekday)
+     * current status, all its upcoming switches (in the rows of `switchRows()`)
      * and a journal of its latest switches. Telegram allows up to 200
      * characters there, so the schedule goes first: the oldest journal entries
      * are dropped until the text fits, then (on very busy days) the furthest
@@ -633,7 +666,7 @@ class MessageComposer
         $timeline = $timeline?->hasData() ? $timeline : null;
         $today = $timeline?->today();
 
-        // A switch with the weekday when it isn't today's, e.g. "🪫 06:00 (четвер)"
+        // A journal entry with the weekday when it isn't today's, e.g. "🪫 22:00 (вівторок)"
         $switch = fn (array $entry) => self::switchText($entry)
             . (($entry['day'] ?? 0) === 0 ? '' : ' (' . self::weekday($today->copy()->addDays($entry['day'])) . ')');
 
@@ -641,8 +674,9 @@ class MessageComposer
             ? $timeline->history()[$group] ?? null
             : null;
 
+        // Same rows as in the quick view: an outage per row, tomorrow's after its weekday
         $upcoming = $timeline
-            ? array_map($switch, array_slice($timeline->upcoming()[$group] ?? [], 0, $upcomingSize))
+            ? self::switchRows(array_slice($timeline->upcoming()[$group] ?? [], 0, $upcomingSize), $today)
             : [];
 
         $current = $entries ? array_pop($entries) : null;
@@ -685,7 +719,16 @@ class MessageComposer
 
         while (self::popupLength($text) > self::POPUP_LIMIT && (!empty($journal) || count($upcoming) > 1)) {
             // The schedule matters more: drop the journal first, then the furthest switches
-            empty($journal) ? array_pop($upcoming) : array_pop($journal);
+            // (and a weekday left without switches after it)
+            if (empty($journal)) {
+                array_pop($upcoming);
+
+                if (str_starts_with(end($upcoming) ?: '', '(')) {
+                    array_pop($upcoming);
+                }
+            } else {
+                array_pop($journal);
+            }
 
             $text = $compose();
         }
@@ -833,10 +876,11 @@ class MessageComposer
 
     /**
      * Compose (MarkdownV2) lines with the planned switches of each of the given
-     * groups, aligned below each other (see `alignedLines()`), e.g.
+     * groups, aligned below each other (see `alignedLines()`), an outage per row, e.g.
      *
-     *     1-1  🪫 08:00
-     *          💡 10:00
+     *     1-1  🪫 08:00 → 💡 10:00
+     *          🪫 19:00 → 💡 21:00
+     *
      *     3-1  💡 без відключень
      *
      * @param ScheduleImage $image
@@ -849,12 +893,14 @@ class MessageComposer
         $lines = [];
 
         foreach ($groups as $group) {
-            $rows = [];
+            $switches = [];
 
             foreach (ScheduleImageParser::intervals($image->slots[$group] ?? []) as $interval) {
-                $rows[] = self::switchText(['time' => $interval['from'], 'off' => true]);
-                $rows[] = self::switchText(['time' => $interval['to'], 'off' => false]);
+                $switches[] = ['time' => $interval['from'], 'off' => true];
+                $switches[] = ['time' => $interval['to'], 'off' => false];
             }
+
+            $rows = self::switchRows($switches);
 
             $lines[] = self::alignedLines($group, array_shift($rows) ?? self::EMOJI_ON . ' без відключень', $rows);
         }

@@ -139,8 +139,7 @@ class GroupTimelineTest extends TestCase
             "Без світла з 08:20\n\n" .
             "Заплановано:\n" .
             "💡 10:00\n" .
-            "🪫 19:00\n" .
-            "💡 21:00\n\n" .
+            "🪫 19:00 → 💡 21:00\n\n" .
             "Історія:\n" .
             "🪫 08:20",
             MessageComposer::groupStatusText('4-2', $timeline, $user)
@@ -223,12 +222,10 @@ class GroupTimelineTest extends TestCase
         $timeline = GroupTimeline::build(null, [$today, $tomorrow], $this->kyiv('09:00'));
 
         $this->assertSame(
-            "`1-1  🪫 08:00`\n" .
-            "`     💡 10:00`\n" .
-            "`     🪫 19:00`\n" .
-            "`     💡 21:00`\n" .
-            "`     🪫 06:00 (четвер)`\n" .
-            "`     💡 08:00 (четвер)`\n\n" .
+            "`1-1  🪫 08:00 → 💡 10:00`\n" .
+            "`     🪫 19:00 → 💡 21:00`\n" .
+            "`     (четвер)`\n" .
+            "`     🪫 06:00 → 💡 08:00`\n\n" .
             "`4-2  💡`",
             MessageComposer::statusLines(
                 array_intersect_key($timeline->currentStatuses(), array_flip(['1-1', '4-2'])),
@@ -236,6 +233,22 @@ class GroupTimelineTest extends TestCase
                 $timeline->today()
             )
         );
+    }
+
+    public function test_popup_never_ends_with_a_weekday_without_switches(): void
+    {
+        // An outage every other half an hour today and tomorrow
+        $busy = array_map(fn (int $slot) => $slot % 2 === 0, range(0, ScheduleImageParser::SLOTS - 1));
+        $today = $this->image('2026-12-02', ['1-1' => $busy]);
+        $tomorrow = $this->image('2026-12-03', ['1-1' => $busy]);
+
+        foreach (['18:10', '20:10', '21:40', '22:10', '23:10', '23:40'] as $time) {
+            $text = MessageComposer::groupStatusText('1-1', GroupTimeline::build(null, [$today, $tomorrow], $this->kyiv($time)));
+            $lines = explode("\n", $text);
+
+            $this->assertLessThanOrEqual(MessageComposer::POPUP_LIMIT, intdiv(strlen(mb_convert_encoding($text, 'UTF-16LE', 'UTF-8')), 2));
+            $this->assertStringStartsNotWith('(', end($lines), "At {$time}");
+        }
     }
 
     public function test_current_uses_the_latest_board_and_parsed_schedules(): void

@@ -149,8 +149,7 @@ class ScheduleMessagesTest extends TestCase
         $this->assertSame(
             "*🗓 Графік відключень для обраних черг*\n\n" .
             "*Сьогодні, 02\.12 \(середа\)*\n" .
-            "`1-1  🪫 08:00`\n" .
-            "`     💡 10:00`\n\n" .
+            "`1-1  🪫 08:00 → 💡 10:00`\n\n" .
             "`3-1  💡 без відключень`\n" .
             '[Зображення](' . $today->source_url . ')',
             $text
@@ -180,12 +179,9 @@ class ScheduleMessagesTest extends TestCase
 
         // An outage until midnight ends at 24:00
         $this->assertSame(
-            "`1-1  🪫 08:00`\n" .
-            "`     💡 10:00`\n" .
-            "`     🪫 22:00`\n" .
-            "`     💡 24:00`\n\n" .
-            "`2-1  🪫 10:00`\n" .
-            "`     💡 12:00`\n\n" .
+            "`1-1  🪫 08:00 → 💡 10:00`\n" .
+            "`     🪫 22:00 → 💡 24:00`\n\n" .
+            "`2-1  🪫 10:00 → 💡 12:00`\n\n" .
             "`3-1  💡 без відключень`\n\n" .
             "`4-2  💡 без відключень`",
             MessageComposer::scheduleTimes($image, ['1-1', '2-1', '3-1', '4-2'])

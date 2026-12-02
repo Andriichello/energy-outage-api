@@ -187,10 +187,8 @@ class GroupsStatusTest extends TestCase
             "Черга 1-2\n" .
             "Світло є\n\n" .
             "Заплановано:\n" .
-            "🪫 00:30\n" .
-            "💡 04:00\n" .
-            "🪫 06:00\n" .
-            "💡 09:30",
+            "🪫 00:30 → 💡 04:00\n" .
+            "🪫 06:00 → 💡 09:30",
             MessageComposer::groupStatusText('1-2', $this->timeline($latest, $this->kyiv('00:10')))
         );
     }
@@ -210,7 +208,7 @@ class GroupsStatusTest extends TestCase
 
         $this->assertLessThanOrEqual(MessageComposer::POPUP_LIMIT, $length);
         // The schedule goes first: the journal is dropped, then the furthest switches
-        $this->assertStringContainsString("Заплановано:\n💡 12:30\n🪫 13:00\n💡 13:30", $text);
+        $this->assertStringContainsString("Заплановано:\n💡 12:30\n🪫 13:00 → 💡 13:30", $text);
         $this->assertStringNotContainsString('Історія', $text);
         $this->assertStringNotContainsString('23:30', $text);
 
@@ -218,7 +216,7 @@ class GroupsStatusTest extends TestCase
         $text = MessageComposer::groupStatusText('1-1', $this->timeline($latest, $this->kyiv('20:10')));
 
         $this->assertLessThanOrEqual(MessageComposer::POPUP_LIMIT, intdiv(strlen(mb_convert_encoding($text, 'UTF-16LE', 'UTF-8')), 2));
-        $this->assertStringContainsString("💡 23:30\n\nІсторія:\n🪫 20:00", $text);
+        $this->assertStringContainsString("🪫 23:00 → 💡 23:30\n\nІсторія:\n🪫 20:00", $text);
     }
 
     public function test_groups_status_lists_upcoming_switches_of_selected_groups(): void
@@ -233,12 +231,9 @@ class GroupsStatusTest extends TestCase
 
         $this->assertStringEndsWith(
             "*Швидкий перегляд обраних черг:*\n\n" .
-            "`1-1  🪫 07:30`\n" .
-            "`     💡 09:30`\n\n" .
-            "`2-1  🪫 04:00`\n" .
-            "`     💡 10:09`\n\n" .
-            "`3-2  🪫 08:00`\n" .
-            "`     💡 10:09`\n\n" .
+            "`1-1  🪫 07:30 → 💡 09:30`\n\n" .
+            "`2-1  🪫 04:00 → 💡 10:09`\n\n" .
+            "`3-2  🪫 08:00 → 💡 10:09`\n\n" .
             "`5-1  💡 08:00`",
             $message['text']
         );
@@ -349,9 +344,9 @@ class GroupsStatusTest extends TestCase
 
         $this->assertStringEndsWith(
             "`3-2  💡 17:25`\n" .
-            "`     🪫 00:00 (середа)`\n\n" .
-            "`5-1  🪫 20:30`\n" .
-            "`     💡 00:00 (середа)`\n\n" .
+            "`     (середа)`\n" .
+            "`     🪫 00:00`\n\n" .
+            "`5-1  🪫 20:30 → 💡 00:00`\n\n" .
             "`6-1  🪫 22:00`",
             $message['text']
         );
@@ -360,7 +355,8 @@ class GroupsStatusTest extends TestCase
             "✅ Черга 3-2 ⠀⠀\n" .
             "Світло є з 17:25\n\n" .
             "Заплановано:\n" .
-            "🪫 00:00 (середа)\n\n" .
+            "(середа)\n" .
+            "🪫 00:00\n\n" .
             "Історія:\n" .
             "💡 17:25\n" .
             "🪫 13:00",
@@ -408,7 +404,7 @@ class GroupsStatusTest extends TestCase
 
         $this->assertSame(
             "{$spacer} Черга 3-2 🪫\nБез світла з 02:30\n\n" .
-            "Заплановано:\n💡 06:00\n🪫 08:00\n💡 10:09\n\n" .
+            "Заплановано:\n💡 06:00\n🪫 08:00 → 💡 10:09\n\n" .
             "Історія:\n🪫 02:30",
             MessageComposer::groupStatusText('3-2', $this->timeline($latest, $this->kyiv('03:00')))
         );
@@ -461,10 +457,8 @@ class GroupsStatusTest extends TestCase
         $this->assertStringContainsString(
             "*Швидкий перегляд обраних черг:*\n\n" .
             "`1-1  💡 04:00`\n" .
-            "`     🪫 07:30`\n" .
-            "`     💡 09:30`\n\n" .
-            "`2-1  🪫 04:00`\n" .
-            "`     💡 10:09`",
+            "`     🪫 07:30 → 💡 09:30`\n\n" .
+            "`2-1  🪫 04:00 → 💡 10:09`",
             $message['text']
         );
     }
