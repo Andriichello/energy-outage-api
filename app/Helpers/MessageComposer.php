@@ -611,16 +611,17 @@ class MessageComposer
 
     /**
      * Compose a short (callback answer popup) text with the given group's
-     * current status, its upcoming switches and a journal of its latest
-     * switches. Telegram allows up to 200 characters there, so the oldest
-     * journal entries and the furthest upcoming ones are dropped (from the
-     * longer list first) until the text fits.
+     * current status, all its upcoming switches (tomorrow's with the weekday)
+     * and a journal of its latest switches. Telegram allows up to 200
+     * characters there, so the schedule goes first: the oldest journal entries
+     * are dropped until the text fits, then (on very busy days) the furthest
+     * upcoming switches.
      *
      * @param string $group
      * @param GroupTimeline|null $timeline
      * @param User|null $user
      * @param int $journalSize
-     * @param int $upcomingSize
+     * @param int|null $upcomingSize All upcoming switches if null.
      *
      * @return string
      */
@@ -629,21 +630,21 @@ class MessageComposer
         ?GroupTimeline $timeline,
         ?User $user = null,
         int $journalSize = 4,
-        int $upcomingSize = 3
+        ?int $upcomingSize = null
     ): string {
         $timeline = $timeline?->hasData() ? $timeline : null;
+        $today = $timeline?->today();
+
+        // A switch with the weekday when it isn't today's, e.g. "🪫 06:00 (четвер)"
+        $switch = fn (array $entry) => self::switchText($entry)
+            . (($entry['day'] ?? 0) === 0 ? '' : ' (' . self::weekday($today->copy()->addDays($entry['day'])) . ')');
 
         $entries = $timeline
             ? $timeline->history()[$group] ?? null
             : null;
 
         $upcoming = $timeline
-            ? array_map(
-                fn (array $entry) => $entry['off']
-                    ? self::EMOJI_OFF . " {$entry['time']} — вимкнуть"
-                    : self::EMOJI_ON . " {$entry['time']} — увімкнуть",
-                array_slice($timeline->upcoming()[$group] ?? [], 0, $upcomingSize)
-            )
+            ? array_map($switch, array_slice($timeline->upcoming()[$group] ?? [], 0, $upcomingSize))
             : [];
 
         $current = $entries ? array_pop($entries) : null;
@@ -664,9 +665,7 @@ class MessageComposer
 
         // Journal of the latest switches (including the current one), newest first
         $journal = array_map(
-            fn (array $entry) => $entry['off']
-                ? self::EMOJI_OFF . " {$entry['time']} — вимкнули"
-                : self::EMOJI_ON . " {$entry['time']} — увімкнули",
+            $switch,
             array_slice(array_reverse([...$entries ?? [], ...($current ? [$current] : [])]), 0, $journalSize)
         );
 
@@ -678,8 +677,7 @@ class MessageComposer
             }
 
             if (!empty($journal)) {
-                // Label the journal only when it needs to be told apart from the upcoming switches
-                $text .= "\n\n" . (empty($upcoming) ? '' : "Історія:\n") . implode("\n", $journal);
+                $text .= "\n\nІсторія:\n" . implode("\n", $journal);
             }
 
             return $text;
@@ -687,11 +685,9 @@ class MessageComposer
 
         $text = $compose();
 
-        while (self::popupLength($text) > self::POPUP_LIMIT && (count($journal) > 1 || count($upcoming) > 1)) {
-            // Trim the longer list, the journal first on a tie (upcoming switches matter more)
-            count($journal) >= count($upcoming) && count($journal) > 1
-                ? array_pop($journal)
-                : array_pop($upcoming);
+        while (self::popupLength($text) > self::POPUP_LIMIT && (!empty($journal) || count($upcoming) > 1)) {
+            // The schedule matters more: drop the journal first, then the furthest switches
+            empty($journal) ? array_pop($upcoming) : array_pop($journal);
 
             $text = $compose();
         }

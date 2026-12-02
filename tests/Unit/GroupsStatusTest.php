@@ -174,11 +174,11 @@ class GroupsStatusTest extends TestCase
             "✅ Черга 3-2 🪫\n" .
             "Без світла з 08:00\n\n" .
             "Заплановано:\n" .
-            "💡 10:09 — увімкнуть\n\n" .
+            "💡 10:09\n\n" .
             "Історія:\n" .
-            "🪫 08:00 — вимкнули\n" .
-            "💡 06:00 — увімкнули\n" .
-            "🪫 02:30 — вимкнули",
+            "🪫 08:00\n" .
+            "💡 06:00\n" .
+            "🪫 02:30",
             MessageComposer::groupStatusText('3-2', $this->timeline($latest, $this->kyiv('08:10')), $user)
         );
 
@@ -187,9 +187,10 @@ class GroupsStatusTest extends TestCase
             "Черга 1-2\n" .
             "Світло є\n\n" .
             "Заплановано:\n" .
-            "🪫 00:30 — вимкнуть\n" .
-            "💡 04:00 — увімкнуть\n" .
-            "🪫 06:00 — вимкнуть",
+            "🪫 00:30\n" .
+            "💡 04:00\n" .
+            "🪫 06:00\n" .
+            "💡 09:30",
             MessageComposer::groupStatusText('1-2', $this->timeline($latest, $this->kyiv('00:10')))
         );
     }
@@ -204,14 +205,20 @@ class GroupsStatusTest extends TestCase
         }
         $latest = UpdatedInformation::make('Zakarpattia', 'https://example.com', implode("\n\n", $board));
 
-        $text = MessageComposer::groupStatusText('1-1', $this->timeline($latest, $this->kyiv('12:10')), journalSize: 20, upcomingSize: 20);
+        $text = MessageComposer::groupStatusText('1-1', $this->timeline($latest, $this->kyiv('12:10')), journalSize: 20);
         $length = intdiv(strlen(mb_convert_encoding($text, 'UTF-16LE', 'UTF-8')), 2);
 
         $this->assertLessThanOrEqual(MessageComposer::POPUP_LIMIT, $length);
-        // The soonest upcoming switches and the latest journal entries are kept
-        $this->assertStringContainsString("Заплановано:\n💡 12:30 — увімкнуть\n🪫 13:00 — вимкнуть", $text);
-        $this->assertStringContainsString("Історія:\n🪫 12:00 — вимкнули\n💡 11:30 — увімкнули", $text);
-        $this->assertStringNotContainsString('14:00', $text);
+        // The schedule goes first: the journal is dropped, then the furthest switches
+        $this->assertStringContainsString("Заплановано:\n💡 12:30\n🪫 13:00\n💡 13:30", $text);
+        $this->assertStringNotContainsString('Історія', $text);
+        $this->assertStringNotContainsString('23:30', $text);
+
+        // A shorter day keeps as much of the journal as fits after the whole schedule
+        $text = MessageComposer::groupStatusText('1-1', $this->timeline($latest, $this->kyiv('20:10')));
+
+        $this->assertLessThanOrEqual(MessageComposer::POPUP_LIMIT, intdiv(strlen(mb_convert_encoding($text, 'UTF-16LE', 'UTF-8')), 2));
+        $this->assertStringContainsString("💡 23:30\n\nІсторія:\n🪫 20:00", $text);
     }
 
     public function test_groups_status_lists_upcoming_switches_of_selected_groups(): void
@@ -353,10 +360,10 @@ class GroupsStatusTest extends TestCase
             "✅ Черга 3-2 ⠀⠀\n" .
             "Світло є з 17:25\n\n" .
             "Заплановано:\n" .
-            "🪫 00:00 — вимкнуть\n\n" .
+            "🪫 00:00 (середа)\n\n" .
             "Історія:\n" .
-            "💡 17:25 — увімкнули\n" .
-            "🪫 13:00 — вимкнули",
+            "💡 17:25\n" .
+            "🪫 13:00",
             MessageComposer::groupStatusText('3-2', $this->timeline($latest, $this->kyiv('23:55')), $user)
         );
     }
@@ -376,10 +383,11 @@ class GroupsStatusTest extends TestCase
         $this->assertSame(
             "Черга 1-2\n" .
             "Світло є з 09:30\n\n" .
-            "💡 09:30 — увімкнули\n" .
-            "🪫 06:00 — вимкнули\n" .
-            "💡 04:00 — увімкнули\n" .
-            "🪫 00:30 — вимкнули",
+            "Історія:\n" .
+            "💡 09:30\n" .
+            "🪫 06:00\n" .
+            "💡 04:00\n" .
+            "🪫 00:30",
             MessageComposer::groupStatusText('1-2', $this->timeline($latest, $this->kyiv('12:00')))
         );
 
@@ -391,17 +399,17 @@ class GroupsStatusTest extends TestCase
             "✅ Черга 2-1 🪫\n" .
             "Без світла з 04:00\n\n" .
             "Заплановано:\n" .
-            "💡 10:09 — увімкнуть\n\n" .
+            "💡 10:09\n\n" .
             "Історія:\n" .
-            "🪫 04:00 — вимкнули\n" .
-            "💡 02:30 — увімкнули",
+            "🪫 04:00\n" .
+            "💡 02:30",
             MessageComposer::groupStatusText('2-1', $this->timeline($latest, $this->kyiv('08:00')), $user)
         );
 
         $this->assertSame(
             "{$spacer} Черга 3-2 🪫\nБез світла з 02:30\n\n" .
-            "Заплановано:\n💡 06:00 — увімкнуть\n🪫 08:00 — вимкнуть\n💡 10:09 — увімкнуть\n\n" .
-            "Історія:\n🪫 02:30 — вимкнули",
+            "Заплановано:\n💡 06:00\n🪫 08:00\n💡 10:09\n\n" .
+            "Історія:\n🪫 02:30",
             MessageComposer::groupStatusText('3-2', $this->timeline($latest, $this->kyiv('03:00')))
         );
     }
